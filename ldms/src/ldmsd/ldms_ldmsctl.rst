@@ -723,6 +723,10 @@ Query LDMSD's log information
    | **[name**\ *value*\ **]**
    | A logger name
 
+   A logger that was given a log level but has not registered is shown with
+   the description "(not registered)". Such a name is usually a misspelled
+   name, or belongs to a plugin that has not been loaded.
+
 Exit the connected LDMS daemon gracefully
 -----------------------------------------
 

@@ -971,9 +971,9 @@ Changing the log levels of LDMSD infrastructures
    |
    | A string specifying the log levels to be enabled
 
-   The valid string are "default", "quiet", and a comma-separated list
+   The valid strings are "default", "quiet", and a comma-separated list
    of DEBUG, INFO, WARN, ERROR, and CRITICAL. It is case insensitive.
-   "default" means to set the log level to the defaul log level. "quiet"
+   "default" means to set the log level to the default log level. "quiet"
    means disable the log messages. We note that "<level>," and "<level>"
    give different results. "<level>" -- a single level name -- sets the
    log level to the given level and all the higher severity levels. In
@@ -982,15 +982,24 @@ Changing the log levels of LDMSD infrastructures
 
 **[name** *name*\ **]**
    |
-   | A logger name
+   | A logger name. If the subsystem has not registered yet, the log level
+     is recorded and applied when the subsystem registers. This allows
+     configuring log levels for subsystems that do not exist yet, such as
+     plugin subsystems before the plugin is loaded. A misspelled name is
+     accepted in the same way. **log_status** lists such a name as not
+     registered. A name cannot be empty and cannot contain a space, a
+     control character, a double quote, a backslash or a non-ASCII
+     character.
 
 **[regex** *regex*\ **]**
    |
-   | A regular expression matching logger names. If neither 'name' or
-     'regex' is given, the command sets the default log level to the
-     given level. For example, 'regex=xprt.\*' will change the
-     transport-related log levels. Use log_status to query the available
-     log infrastructures.
+   | A regular expression matching logger names. This only affects
+     subsystems that have registered at the time the command is executed.
+     The command fails with ENOENT if no subsystem matches.
+     If neither 'name' or 'regex' is given, the command sets the default
+     log level to the given level. For example, 'regex=xprt.\*' will
+     change the transport-related log levels. Use log_status to query the
+     available log infrastructures.
 
 Query LDMSD's log information
 -----------------------------
@@ -999,6 +1008,10 @@ Query LDMSD's log information
 
    | **[name** *value*\ **]**
    | A logger name
+
+   The reply lists the logger names that were given a log level but have not
+   registered separately from the registered loggers. Such a name is usually a
+   misspelled name, or belongs to a plugin that has not been loaded.
 
 Exit the connected LDMS daemon gracefully
 -----------------------------------------
