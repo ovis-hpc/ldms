@@ -2285,9 +2285,21 @@ static void help_log_status()
 		"     [name=]    A logger name\n");
 }
 
+/*
+ * A log that has a log level but has not registered. Daemons that predate the
+ * 'registered' attribute report registered logs only.
+ */
+static int __is_unregistered(json_entity_t logger)
+{
+	json_entity_t registered = json_value_find(logger, "registered");
+
+	return registered && (0 == strcmp(json_value_cstr(registered), "false"));
+}
+
 static int __print_log_status(json_entity_t logger)
 {
 	json_entity_t name, level, desc;
+	const char *desc_s;
 
 	if (json_entity_type(logger) != JSON_DICT_VALUE) {
 		printf("--- Unrecognized log status format----\n");
@@ -2303,10 +2315,12 @@ static int __print_log_status(json_entity_t logger)
 		return EINVAL;
 	}
 
+	desc_s = __is_unregistered(logger) ? "(not registered)" :
+						json_value_cstr(desc);
 	printf("%-20s %-30s %s\n",
 			json_value_cstr(name),
 			json_value_cstr(level),
-			json_value_cstr(desc));
+			desc_s);
 	return 0;
 }
 
@@ -2315,6 +2329,7 @@ static void resp_log_status(ldmsd_req_hdr_t resp, size_t len, uint32_t rsp_err)
 	int rc;
 	json_entity_t loggers, l;
 	json_doc_t jdoc;
+	int unregistered = 0;
 
 	if (rsp_err) {
 		resp_generic(resp, len, rsp_err);
@@ -2343,8 +2358,15 @@ static void resp_log_status(ldmsd_req_hdr_t resp, size_t len, uint32_t rsp_err)
 	printf("-------------------- ------------------------------ ------------------------------\n");
 	for (l = json_item_first(loggers); l; l = json_item_next(l)) {
 		__print_log_status(l);
+		if (JSON_DICT_VALUE == json_entity_type(l) && __is_unregistered(l))
+			unregistered++;
 	}
 	printf("----------------------------------------------------------------------------------\n");
+	if (unregistered) {
+		printf("%d log(s) have a log level but have not registered. The "
+		       "level is applied when the log registers. Check the "
+		       "spelling of their names.\n", unregistered);
+	}
 	printf("The loggers with the Log Level as 'default' use the same "
 	       "log level as the default logger (ldmsd). When the default log "
 	       "level changes, their log levels change accordingly.\n");

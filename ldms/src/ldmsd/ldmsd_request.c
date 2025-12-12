@@ -6305,7 +6305,7 @@ static int verbosity_change_handler(ldmsd_req_ctxt_t reqc)
 	level_s = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_LEVEL);
 	if (!level_s) {
 		reqc->errcode = EINVAL;
-		cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
+		cnt = snprintf(reqc->line_buf, reqc->line_len,
 				"The attribute 'level' is required.");
 		goto out;
 	}
@@ -6319,7 +6319,7 @@ static int verbosity_change_handler(ldmsd_req_ctxt_t reqc)
 		level = ovis_log_str_to_level(level_s);
 		if (level < 0) {
 			reqc->errcode = EINVAL;
-			cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
+			cnt = snprintf(reqc->line_buf, reqc->line_len,
 					"The given level %s is invalid.", level_s);
 			goto out;
 		}
@@ -6329,21 +6329,49 @@ static int verbosity_change_handler(ldmsd_req_ctxt_t reqc)
 		rc = ovis_log_set_level_by_regex(regex_s, level);
 		if (rc == EINVAL) {
 			reqc->errcode = rc;
-			cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
+			cnt = snprintf(reqc->line_buf, reqc->line_len,
 					"The regular expression '%s' is invalid.",
 									regex_s);
 		} else if (rc == ENOENT) {
 			reqc->errcode = rc;
-			cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
+			cnt = snprintf(reqc->line_buf, reqc->line_len,
 					"The regular expression doesn't match any logs.");
 		}
 	} else {
+		/*
+		 * The level of a log that has not registered yet is only
+		 * recorded. Tell the user because a misspelled name is
+		 * accepted in the same way. Nothing is recorded for the
+		 * default level, so there is nothing to tell.
+		 */
+		int pending = subsys && (level != OVIS_LDEFAULT) &&
+			(ovis_log_get_level_by_name(subsys) == -ENOENT);
+
 		rc = ovis_log_set_level_by_name(subsys, level);
-		if (rc) {
+		if (rc == EINVAL) {
 			reqc->errcode = rc;
-			cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
-					"The given log %s does not exist.",
+			cnt = snprintf(reqc->line_buf, reqc->line_len,
+					"The log name '%s' is invalid.",
 								subsys);
+		} else if (rc) {
+			reqc->errcode = rc;
+			cnt = snprintf(reqc->line_buf, reqc->line_len,
+					"Failed to set the log level of '%s'. "
+					"Error %d.", subsys ? subsys : "default",
+					rc);
+		} else if (pending) {
+			cnt = snprintf(reqc->line_buf, reqc->line_len,
+					"The log '%s' is not in use yet. The "
+					"level is saved and takes effect when "
+					"a component that logs under this name "
+					"starts, for example a plugin instance "
+					"that is loaded later. Use log_status "
+					"to check the spelling of the name.",
+					subsys);
+			ovis_log(config_log, OVIS_LWARNING,
+				 "log_level: the log '%s' is not in use yet. "
+				 "The level takes effect when a component that "
+				 "logs under this name starts.\n", subsys);
 		}
 	}
 
