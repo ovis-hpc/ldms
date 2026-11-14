@@ -177,6 +177,58 @@ AS_IF([test "x$enable_rdc" = xyes],[
 ])
 AM_CONDITIONAL([ENABLE_RDC], [test "x$enable_rdc" != xno -a "x$HAVE_LIBRDC_BOOTSTRAP" = xyes])
 
+dnl Check for AMD SMI library
+dnl AMD SMI library detection using AC_LIB_HAVE_LINKFLAGS
+dnl Automatically handles CPPFLAGS, LDFLAGS, and RPATH
+AC_LIB_HAVE_LINKFLAGS([amd_smi], [], [#include <amd_smi/amdsmi.h>])
+
+dnl Set up legacy variable names for compatibility with Makefile.am
+if test "x$HAVE_LIBAMD_SMI" = xyes; then
+	have_amd_smi=yes
+	AMDSMI_INCS="$INCAMD_SMI"
+	LTLIBAMDSMI="$LTLIBAMD_SMI"
+	AC_SUBST([AMDSMI_INCS])
+	AC_SUBST([LTLIBAMDSMI])
+else
+	have_amd_smi=no
+fi
+
+AC_ARG_ENABLE([amdsmi],
+	[AS_HELP_STRING([--enable-amdsmi], [Include AMD SMI sampler for GPU monitoring @<:@default=check@:>@])],
+	[],
+	[enable_amdsmi="check"])
+AS_IF([test "x$enable_amdsmi" = xyes],[
+	AS_IF([test "x$have_amd_smi" = xno],[
+		AC_MSG_ERROR([AMD SMI library not found. Use --with-libamd-smi-prefix=PATH])
+	])
+])
+AM_CONDITIONAL([ENABLE_AMDSMI], [test "x$enable_amdsmi" != xno -a "x$have_amd_smi" = xyes])
+
+dnl HSMP (CPU socket) metrics table in AMD SMI, used by amdgpu_sampler for
+dnl per-rail socket energy on MI300A. amdsmi.h only declares it when
+dnl ENABLE_ESMI_LIB is defined.
+AMDSMI_HSMP_CFLAGS=""
+AS_IF([test "x$enable_amdsmi" != xno -a "x$have_amd_smi" = xyes],[
+	AC_MSG_CHECKING([for amdsmi_get_hsmp_metrics_table])
+	amdsmi_save_CPPFLAGS="$CPPFLAGS"
+	amdsmi_save_LIBS="$LIBS"
+	CPPFLAGS="$CPPFLAGS $INCAMD_SMI"
+	LIBS="$LIBAMD_SMI $LIBS"
+	AC_LINK_IFELSE([AC_LANG_PROGRAM([[
+#define ENABLE_ESMI_LIB
+#include <amd_smi/amdsmi.h>
+]], [[
+amdsmi_hsmp_metrics_table_t t;
+return (int)amdsmi_get_hsmp_metrics_table(0, &t);
+]])],
+		[AC_MSG_RESULT([yes])
+		 AMDSMI_HSMP_CFLAGS="-DAMDGPU_HAVE_HSMP"],
+		[AC_MSG_RESULT([no])])
+	CPPFLAGS="$amdsmi_save_CPPFLAGS"
+	LIBS="$amdsmi_save_LIBS"
+])
+AC_SUBST([AMDSMI_HSMP_CFLAGS])
+
 have_zap=0
 
 if test "$disable_zap" != "yes"; then
@@ -1071,6 +1123,7 @@ ldms/src/sampler/procnet/Makefile
 ldms/src/sampler/procnfs/Makefile
 ldms/src/sampler/procnetdev/Makefile
 ldms/src/sampler/procdiskstats/Makefile
+ldms/src/sampler/amdgpu_sampler/Makefile
 ldms/src/sampler/rdc_sampler/Makefile
 ldms/src/sampler/slurm/Makefile
 ldms/src/sampler/netlink/Makefile
