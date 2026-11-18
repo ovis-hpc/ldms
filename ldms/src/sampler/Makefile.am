@@ -169,6 +169,12 @@ if ENABLE_PERFEVENT
 SUBDIRS += perfevent
 endif
 
+if ENABLE_LINUX_PERF
+if HAVE_PERF_EVENT_H
+SUBDIRS += linux_perf
+endif
+endif
+
 if ENABLE_APPINFO
 libappinfo_la_SOURCES = appinfo.c
 libappinfo_la_CFLAGS = $(AM_CFLAGS) -I$(srcdir)/appinfo_lib

@@ -126,6 +126,6 @@ SEE ALSO
 :ref:`cray_sampler_variants(7) <cray_sampler_variants>`, :ref:`cray_dvs_sampler(7) <cray_dvs_sampler>`,
 :ref:`procdiskstats(7) <procdiskstats>`, :ref:`fptrans(7) <fptrans>`, :ref:`kgnilnd(7) <kgnilnd>`,
 :ref:`lnet_stats(7) <lnet_stats>`, :ref:`meminfo(7) <meminfo>`, :ref:`msr_interlagos(7) <msr_interlagos>`,
-:ref:`perfevent(7) <perfevent>`, :ref:`procinterrupts(7) <procinterrupts>`, :ref:`procnetdev(7) <procnetdev>`,
+:ref:`linux_perf(7) <linux_perf>`, :ref:`perfevent(7) <perfevent>`, :ref:`procinterrupts(7) <procinterrupts>`, :ref:`procnetdev(7) <procnetdev>`,
 :ref:`procnfs(7) <procnfs>`, :ref:`rapl(7) <rapl>`, :ref:`sampler_atasmart(7) <sampler_atasmart>`,
 :ref:`sysclassib(7) <sysclassib>`, :ref:`synthetic(7) <synthetic>`, :ref:`vmstat(7) <vmstat>`
