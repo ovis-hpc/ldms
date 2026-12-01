@@ -1,0 +1,36 @@
+{
+    "type" : "flex",
+    "decomposition" : {
+	"curated_vg" : {
+	    "type" : "as_is",
+	    "indices" : [
+		{ "name": "job_comp_time", "cols": [ "job_id", "component_id", "timestamp" ] },
+		{ "name": "time_comp", "cols": [ "timestamp", "component_id" ] }
+	    ]
+	},
+	"meminfo_vg" : {
+	    "type" : "static",
+	    "rows" : [
+		{
+		    "schema" : "meminfo_tom",
+		    "cols" : [
+			{ "src" : "timestamp" },
+			{ "src" : "component_id" },
+			{ "src" : "job_id" },
+			{ "src" : "MemTotal" },
+			{ "src" : "MemFree" },
+			{ "src" : "MemAvailable" }
+		    ],
+		    "indices" : [
+			{ "name": "job_comp_time", "cols": [ "job_id", "component_id", "timestamp" ] },
+			{ "name": "time_comp", "cols": [ "timestamp", "component_id" ] }
+		    ]
+		}
+	    ]
+	}
+    },
+    "digest" : {
+	"EF957A75E226C57176D45950B7281DB1775E4EC86DFE4F7921C8E5210FD2A7EB" : "meminfo_vg",
+	"514C9DB292CAC99483BBA30716DA85E9599046E381DBCADC0547570B4E97EABC" : "curated_vg"
+    }
+}
