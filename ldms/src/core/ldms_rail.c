@@ -1885,10 +1885,11 @@ int ldms_cidr2addr(const char *cdir_str, struct ldms_addr *addr, int *prefix_len
 			addr->sa_family = AF_INET;
 			rc = inet_pton(AF_INET, netaddr_str, &addr->addr);
 		}
+                /* inet_pton() returns 0 for an invalid address string */
+                if (rc != 1)
+                        return EINVAL;
 	}
 
-	if (rc != 1)
-		return rc;
 	return 0;
 }
 
