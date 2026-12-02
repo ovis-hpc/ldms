@@ -10749,8 +10749,9 @@ static int __cidr2addr6(const char *cdir_str, struct ldms_addr *addr, int *prefi
 		rc = inet_pton(AF_INET, netaddr_str, &addr->addr);
 	}
 
-	if (rc != 1)
-		return rc;
+        /* inet_pton() returns 0 for an invalid address string */
+        if (rc != 1)
+                return EINVAL;
 	if (!is_ipv6) {
 		/* Make the ipv4-mapped ipv6 format */
 		memcpy(&s6.addr[12], &addr->addr, 4);
