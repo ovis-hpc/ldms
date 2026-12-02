@@ -221,9 +221,10 @@ void __ipv4_ipv6_xlat(struct sockaddr *sa, socklen_t *len)
 	 * IPv6 addresss to IPv4 address before sending it in the payload or
 	 * payload-data comparison.
 	 */
-	static struct  sockaddr_in6 *sin6, s6 = {
+        static const struct sockaddr_in6 s6 = {
 		.sin6_addr = {{{0,0,0,0,0,0,0,0,0,0,0xff,0xff,0,0,0,0}}}
 	};
+        struct sockaddr_in6 *sin6;
 	struct sockaddr_in sin = {0};
 	if (sa->sa_family != AF_INET6)
 		return;
