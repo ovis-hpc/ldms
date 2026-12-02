@@ -10173,6 +10173,8 @@ static int __cidr2addr6(const char *cdir_str, struct ldms_addr *addr, int *prefi
 	if (rc != 2) {
 		return EINVAL;
 	}
+        if (_prefix_len < 0 || _prefix_len > (is_ipv6 ? 128 : 32))
+                return EINVAL;
 
 	*prefix_len = _prefix_len;
 
