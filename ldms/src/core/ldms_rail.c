@@ -1873,6 +1873,8 @@ int ldms_cidr2addr(const char *cdir_str, struct ldms_addr *addr, int *prefix_len
 	if (rc != 2) {
 		return EINVAL;
 	}
+        if (_prefix_len < 0 || _prefix_len > (is_ipv6 ? 128 : 32))
+                return EINVAL;
 
 	if (prefix_len)
 		*prefix_len = _prefix_len;
@@ -1897,6 +1899,18 @@ int ldms_addr_in_network_addr(struct ldms_addr *ip_addr,
 {
 	if (ip_addr->sa_family != net_addr->sa_family)
 		return 0;
+        switch (net_addr->sa_family) {
+        case AF_INET:
+                if (prefix_len < 0 || prefix_len > 32)
+                        return 0;
+                break;
+        case AF_INET6:
+                if (prefix_len < 0 || prefix_len > 128)
+                        return 0;
+                break;
+        default:
+                return 0;
+        }
 
 	int i;
 	int masked_bytes = prefix_len/8;
