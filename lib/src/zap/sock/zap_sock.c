@@ -1774,7 +1774,7 @@ static zap_err_t z_sock_listen(zap_ep_t ep, struct sockaddr *sa,
 	sep->sock = socket(sa->sa_family, SOCK_STREAM, 0);
 	if (sep->sock == -1) {
 		zerr = ZAP_ERR_RESOURCE;
-		goto err_0;
+                goto err_state;
 	}
 	rc = __sock_nonblock(sep->sock);
 	if (rc) {
@@ -1820,6 +1820,10 @@ static zap_err_t z_sock_listen(zap_ep_t ep, struct sockaddr *sa,
 
  err_1:
 	close(sep->sock);
+        sep->sock = -1;
+ err_state:
+        /* allow the caller to retry zap_listen() on this endpoint */
+        (void)zap_ep_change_state(&sep->ep, ZAP_EP_LISTENING, ZAP_EP_INIT);
  err_0:
 	return zerr;
 }

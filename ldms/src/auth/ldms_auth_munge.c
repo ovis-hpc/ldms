@@ -218,22 +218,22 @@ void __ipv4_ipv6_xlat(struct sockaddr *sa, socklen_t *len)
 	 * payload to the 4.3.x process, which consequently broke munge
 	 * authentication in version 4.3.x as it expected IPv4 address.
 	 * So, to maintain compatibility, we have to translate the IPv4-mapped
-	 * IPv6 addresss to IPv4 address before sending it in the payload or
+	 * IPv6 address to IPv4 address before sending it in the payload or
 	 * payload-data comparison.
 	 */
-	static struct  sockaddr_in6 *sin6, s6 = {
-		.sin6_addr = {{{0,0,0,0,0,0,0,0,0,0,0xff,0xff,0,0,0,0}}}
-	};
+        struct sockaddr_in6 *sin6;
 	struct sockaddr_in sin = {0};
 	if (sa->sa_family != AF_INET6)
 		return;
+        if (*len < sizeof(*sin6))
+                return;
 	sin6 = (void*)sa;
-	if (memcmp(&sin6->sin6_addr, &s6.sin6_addr, 12))
+        if (!IN6_IS_ADDR_V4MAPPED(&sin6->sin6_addr))
 		return;
 	/* this is the IPv4-mapped IPv6 address, convert it to ipv4 */
 	sin.sin_family = AF_INET;
 	sin.sin_port = sin6->sin6_port;
-	memcpy(&sin.sin_addr, &sin6->sin6_addr.__in6_u.__u6_addr32[3], 4);
+        memcpy(&sin.sin_addr, &sin6->sin6_addr.s6_addr[12], 4);
 	*len = sizeof(sin);
 	memcpy(sa, &sin, sizeof(sin));
 }
