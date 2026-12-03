@@ -10144,13 +10144,20 @@ send_reply:
 
 /* Sampler Discovery */
 
-/* *2 for the two hex digits needed for each 16-bit value, * 8 for the 8 groups of values, + 7 for the 7 colons */
-#define MAX_IPV6_STR_LEN (sizeof(uint16_t) * 2 * 8 + 7)
+/* Maximum length of the address part of a CIDR string, excluding the
+ * terminating NUL. This must be a literal number so that it can be
+ * stringified into the sscanf() field width. */
+#define CIDR_ADDR_WIDTH 45
+_Static_assert(CIDR_ADDR_WIDTH == INET6_ADDRSTRLEN - 1,
+               "CIDR_ADDR_WIDTH must be INET6_ADDRSTRLEN - 1");
+#define __CIDR_STR(x) #x
+#define CIDR_STR(x) __CIDR_STR(x)
+
 static int __cidr2addr6(const char *cdir_str, struct ldms_addr *addr, int *prefix_len)
 {
 	int rc;
 	int is_ipv6 = 0;
-	char netaddr_str[MAX_IPV6_STR_LEN];
+        char netaddr_str[CIDR_ADDR_WIDTH + 1];
 	int _prefix_len;
 	struct ldms_addr s6 = {
 		.addr = {0,0,0,0,0,0,0,0,0,0,0xff,0xff,0,0,0,0}
@@ -10161,10 +10168,13 @@ static int __cidr2addr6(const char *cdir_str, struct ldms_addr *addr, int *prefi
 	if (strchr(cdir_str, ':') != NULL)
 		is_ipv6 = 1;
 
-	rc = sscanf(cdir_str, "%[^/]/%d", netaddr_str, &_prefix_len);
+        rc = sscanf(cdir_str, "%" CIDR_STR(CIDR_ADDR_WIDTH) "[^/]/%d",
+                    netaddr_str, &_prefix_len);
 	if (rc != 2) {
 		return EINVAL;
 	}
+        if (_prefix_len < 0 || _prefix_len > (is_ipv6 ? 128 : 32))
+                return EINVAL;
 
 	*prefix_len = _prefix_len;
 
@@ -10174,8 +10184,9 @@ static int __cidr2addr6(const char *cdir_str, struct ldms_addr *addr, int *prefi
 		rc = inet_pton(AF_INET, netaddr_str, &addr->addr);
 	}
 
-	if (rc != 1)
-		return rc;
+        /* inet_pton() returns 0 for an invalid address string */
+        if (rc != 1)
+                return EINVAL;
 	if (!is_ipv6) {
 		/* Make the ipv4-mapped ipv6 format */
 		memcpy(&s6.addr[12], &addr->addr, 4);
