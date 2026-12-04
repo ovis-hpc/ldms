@@ -21,6 +21,7 @@ static inline int64_t __timespec_diff_us(struct timespec *start, struct timespec
 }
 
 void ovis_thrstats_reset(ovis_thrstats_t stats, struct timespec *now) {
+	void *ctxt;
 	pthread_rwlock_wrlock(&stats->rwlock);
 	stats->start = stats->wait_start = stats->wait_end = *now;
 	stats->wait_tot = stats->proc_tot = 0;
@@ -31,9 +32,13 @@ void ovis_thrstats_reset(ovis_thrstats_t stats, struct timespec *now) {
 	       sizeof(*stats->active_bucket) * stats->bucket_cnt);
 	stats->curr_idx = 0;
 	pthread_rwlock_unlock(&stats->rwlock);
-	if (stats->app_reset_fn) {
-		stats->app_reset_fn(stats->app_ctxt, now);
+
+	ctxt = __atomic_load_n(&stats->app_ctxt, __ATOMIC_ACQUIRE);
+	if (ctxt && stats->app_reset_fn) {
+		stats->app_reset_fn(ctxt, now);
 	}
+
+
 }
 
 void ovis_thrstats_thread_id_set(ovis_thrstats_t stats)
@@ -62,6 +67,8 @@ int ovis_thrstats_init(ovis_thrstats_t stats, const char *name) {
 
 void ovis_thrstats_cleanup(ovis_thrstats_t stats)
 {
+	if (stats->app_ctxt && stats->app_free_fn)
+		stats->app_free_fn(stats->app_ctxt);
 	if (stats->name)
 		free(stats->name);
 	pthread_rwlock_destroy(&stats->rwlock);
@@ -185,11 +192,14 @@ void ovis_thrstats_wait_end(ovis_thrstats_t stats) {
  * that a reader that sees the pointer also sees the initialized context,
  * and set app_reset_fn first so that it is valid whenever app_ctxt is.
  */
-int ovis_thrstats_app_ctxt_set(ovis_thrstats_t stats, void *ctxt, ovis_thrstats_app_reset_fn reset_fn)
+int ovis_thrstats_app_ctxt_set(ovis_thrstats_t stats, void *ctxt,
+			       ovis_thrstats_app_reset_fn reset_fn,
+			       ovis_thrstats_app_free_fn free_fn)
 {
 	if (__atomic_load_n(&stats->app_ctxt, __ATOMIC_ACQUIRE))
 		return EBUSY;
 	stats->app_reset_fn = reset_fn;
+	stats->app_free_fn = free_fn;
 	__atomic_store_n(&stats->app_ctxt, ctxt, __ATOMIC_RELEASE);
 	return 0;
 }
