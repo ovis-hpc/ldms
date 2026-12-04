@@ -874,7 +874,7 @@ void zap_thrstat_wait_end(void *);
  * library.
  */
 struct zap_thrstat_result_entry {
-	/** Core thread statistics from ovis_thrstats */
+	/** Core thread statistics from ovis_thrstats. */
 	struct ovis_thrstats_result res;
 	/** Number of endpoints handled by this thread */
 	uint64_t n_eps;
@@ -942,14 +942,20 @@ struct timespec *zap_ep_thrstat_wait_end(zap_ep_t zep);
  * \param zep    a Zap endpoint
  * \param ctxt   Application context
  * \param reset_fn  Handle of application's context reset function
+ * \param free_fn   Handle of application's context free function
  *
  * \return 0 on success.
- *         EBUSY is returned if the endpoint has been assigned to a thread.
- *         EEXIST is returned if a context has been set already.
+ *         ESRCH is returned if the endpoint has no thread yet.
+ *         EBUSY is returned if the thread already has a context.
+ *
+ * See \c ovis_thrstats_app_ctxt_set() for the ownership of \c ctxt and the
+ * use of \c free_fn.
  *
  * \see zap_thrstat_ctxt_get
  */
-int zap_thrstat_ctxt_set(zap_ep_t zep, void *ctxt, ovis_thrstats_app_reset_fn reset_fn);
+int zap_thrstat_ctxt_set(zap_ep_t zep, void *ctxt,
+			 ovis_thrstats_app_reset_fn reset_fn,
+			 ovis_thrstats_app_free_fn free_fn);
 /**
  * \brief Get application context of the statistics of a thread corresponding to \c zep
  *
@@ -958,7 +964,7 @@ int zap_thrstat_ctxt_set(zap_ep_t zep, void *ctxt, ovis_thrstats_app_reset_fn re
  * \return Application context in the Zap thread corresponding to \c zep.
  *         NULL returned if Zap cannot retrieve application's context, and
  *         errno is set. 0 means no application's context has been set.
- *         EBUSY means no Zap thread has been assigned to the Zap endpoint \c zep.
+ *         ESRCH means no Zap thread has been assigned to the Zap endpoint \c zep.
  *
  * \see zap_thrstat_ctxt_set
  */
