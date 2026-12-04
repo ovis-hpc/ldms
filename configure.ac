@@ -773,6 +773,7 @@ dnl We make the assumption that if AM_PATH_PYTHON succeeds, that AX_PYTHON_DEVEL
 dnl is very likely to succeed as well.
 python_found=false
 cython_found=false
+cython_incompatible=false
 required_cython_version=0.29
 
 AS_IF([test "x$want_python" != xno], [
@@ -782,7 +783,10 @@ AS_IF([test "x$want_python" != xno], [
 			pkgpyexecdir="${pkgpythondir}"
 			python_found=true
 			CYTHON_CHECK([$required_cython_version], [$PYTHON_VERSION],
-				[cython_found=true], [cython_found=false])],
+				[CYTHON_COMPAT_CHECK([cython_found=true],
+					[cython_found=false
+					 cython_incompatible=true])],
+				[cython_found=false])],
 		[python_found=false
 		 cython_found=false])
 
@@ -790,7 +794,11 @@ AS_IF([test "x$want_python" != xno], [
 		[AS_IF([test "x$want_python" = xyes],
 			[AC_MSG_ERROR([python not found])],
 			[AC_MSG_WARN([python not found])])])
-	AS_IF([test "$cython_found" = false],
+	AS_IF([test "$cython_incompatible" = true],
+		[AS_IF([test "x$want_python" = xyes],
+			[AC_MSG_ERROR([$CYTHON does not work with $PYTHON (see config.log)])],
+			[AC_MSG_WARN([$CYTHON does not work with $PYTHON (see config.log)])])],
+	      [test "$cython_found" = false],
 		[AS_IF([test "x$want_python" = xyes],
 			[AC_MSG_ERROR([cython >= $required_cython_version not found])],
 			[AC_MSG_WARN([cython >= $required_cython_version not found])])])
