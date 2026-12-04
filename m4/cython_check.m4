@@ -45,3 +45,71 @@ AC_DEFUN([CYTHON_CHECK],[
 	 m4_ifnblank([$3],[$3],[[:]])],
 	[m4_ifnblank([$4],[$4],[[:]])])
 ])
+
+# SYNOPSIS
+#
+#   CYTHON_COMPAT_CHECK([action-if-compatible], [action-if-not-compatible])
+#
+# DESCRIPTION
+#
+#   Verify that the Cython compiler in $CYTHON produces an extension
+#   module that works with the python interpreter in $PYTHON. A small
+#   test module is translated with $CYTHON, compiled and linked as a
+#   shared object with $CC using $PYTHON_CPPFLAGS, and then imported
+#   with $PYTHON. This catches Cython releases that generate C code that
+#   is incompatible with the headers or runtime of the selected python,
+#   which a simple version comparison cannot detect.
+#
+#   Must be called after AM_PATH_PYTHON, AX_PYTHON_DEVEL, and
+#   CYTHON_CHECK have succeeded.
+
+AC_DEFUN([CYTHON_COMPAT_CHECK],[
+ AC_REQUIRE([AC_PROG_CC])
+ AC_MSG_CHECKING([whether $CYTHON works with $PYTHON])
+ cython_compat=no
+ cython_compat_dir=conftest_cython.dir
+ rm -rf $cython_compat_dir
+ mkdir $cython_compat_dir
+ cat > $cython_compat_dir/conftest_cython.pyx <<_CYEOF
+from libc.stdlib cimport malloc, free
+
+cdef class Box:
+    cdef int *val
+    def __cinit__(self, int v):
+        self.val = <int *>malloc(sizeof(int))
+        if self.val == NULL:
+            raise MemoryError()
+        self.val[[0]] = v
+    def __dealloc__(self):
+        free(self.val)
+    @property
+    def value(self):
+        return self.val[[0]]
+
+cpdef str check(int v):
+    b = Box(v)
+    try:
+        raise ValueError(b.value)
+    except ValueError as e:
+        return "%d-%s" % (b.value, e.args[[0]])
+_CYEOF
+ AS_IF([(cd $cython_compat_dir &&
+	 $CYTHON -3 --directive language_level=3 --fast-fail \
+		conftest_cython.pyx -o conftest_cython.c) >&AS_MESSAGE_LOG_FD 2>&1],
+	[AS_IF([(cd $cython_compat_dir &&
+		 $CC $CFLAGS $CPPFLAGS $PYTHON_CPPFLAGS -fPIC -shared \
+			conftest_cython.c -o conftest_cython.so $LDFLAGS) \
+			>&AS_MESSAGE_LOG_FD 2>&1],
+		[AS_IF([(cd $cython_compat_dir &&
+			 test "`$PYTHON -c 'import conftest_cython; print(conftest_cython.check(7))'`" = "7-7") \
+				>&AS_MESSAGE_LOG_FD 2>&1],
+			[cython_compat=yes],
+			[echo "failed to import Cython test module with $PYTHON" >&AS_MESSAGE_LOG_FD])],
+		[echo "failed to compile Cython generated C code" >&AS_MESSAGE_LOG_FD])],
+	[echo "failed to translate Cython test module" >&AS_MESSAGE_LOG_FD])
+ rm -rf $cython_compat_dir
+ AC_MSG_RESULT([$cython_compat])
+ AS_IF([test "$cython_compat" = yes],
+	[m4_ifnblank([$1],[$1],[[:]])],
+	[m4_ifnblank([$2],[$2],[[:]])])
+])
