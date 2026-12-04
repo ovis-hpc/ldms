@@ -778,19 +778,6 @@ required_cython_version=0.29
 AS_IF([test "x$want_python" != xno], [
 	AM_PATH_PYTHON([3.6],
 		[AX_PYTHON_DEVEL([>='3.6'])
-			dnl Cython < 3 expects Python's imp module, which is absent on
-			dnl newer interpreters. If importing imp fails, require Cython >= 3.0.
-			AC_MSG_CHECKING([what minimum Cython version is required])
-			AS_IF([$PYTHON -c 'import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning)
-try:
-    import imp
-except ImportError:
-    raise SystemExit(0)
-raise SystemExit(1)'],
-				[required_cython_version=3.0],
-				[required_cython_version=0.29])
-			AC_MSG_RESULT([$required_cython_version])
 			pkgpythondir="${pythondir}/ovis_ldms"
 			pkgpyexecdir="${pkgpythondir}"
 			python_found=true
