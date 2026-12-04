@@ -98,6 +98,9 @@
  */
 typedef void (*ovis_thrstats_app_reset_fn)(void *ctxt, struct timespec *reset_ts);
 
+/** Free the application context */
+typedef void (*ovis_thrstats_app_free_fn)(void *ctxt);
+
 /**
  * \struct ovis_thrstats
  * \brief The main structure for tracking thread statistics
@@ -160,6 +163,9 @@ typedef struct ovis_thrstats {
 	 * Called when thread statistics are reset.
 	 */
 	ovis_thrstats_app_reset_fn app_reset_fn;
+
+	/** Frees the application context when \c ovis_thrstats is cleanup. */
+	ovis_thrstats_app_free_fn app_free_fn;
 
 	/**
 	 * Current index in the circular buffer.
@@ -239,7 +245,7 @@ struct ovis_thrstats_result {
 	/** Active time within the analyzed interval in microseconds */
 	uint64_t active_us;
 
-	/** Application context pointer */
+	/** Application context pointer, or NULL. Caller must not modify or free it. Valid until \c stats is cleaned up */
 	void *app_ctxt;
     };
 
@@ -269,14 +275,25 @@ int ovis_thrstats_init(ovis_thrstats_t stats, const char *name);
 void ovis_thrstats_thread_id_set(ovis_thrstats_t stats);
 
 /**
- * Set application context and reset callback
+ * Set the application context and its callbacks
+ *
+ * On success, \c stats owns \c ctxt , and \c ovis_thrstats_cleanup() frees \c ctxt
+ * with \c free_fn. \c ovis_thrstats_result_get() points to the context itself,
+ * so it is valid only until \c stats is freed.
  *
  * \param stats Pointer to thread statistics structure
  * \param ctxt Application-specific context
  * \param reset_fn Function to call when statistics are reset
- * \return 0 on success, error code on failure
+ * \param free_fn Function to free the context (can be NULL if the caller
+ *                keeps ownership and frees it)
+ * \retval 0      Success
+ * \retval EBUSY  A context is already set
+ *
+ * \see ovis_thrstats_app_ctxt_get()
  */
-int ovis_thrstats_app_ctxt_set(ovis_thrstats_t stats, void *ctxt, ovis_thrstats_app_reset_fn reset_fn);
+int ovis_thrstats_app_ctxt_set(ovis_thrstats_t stats, void *ctxt,
+			       ovis_thrstats_app_reset_fn reset_fn,
+			       ovis_thrstats_app_free_fn free_fn);
 
 /**
  * Get application context
@@ -318,6 +335,15 @@ void ovis_thrstats_wait_end(ovis_thrstats_t stats);
  * If \c interval_s is zero, the function will return the idle and active time
  * of the last \c stats->bucket_sz * \c stats->bucket_cnt or the maximum of the
  * time window the cache data allows.
+ *
+ *
+ *
+ * \c ovis_thrstats_result_cleanup must be called to release the allocated memory for the returned result.
+ *
+ * \c app_ctxt in the returned result is valid until \c stats is cleanup.
+ *
+ * The caller must not modify or free \c app_ctxt in the returned result.
+ * To get \c app_ctxt and modify, call \c ovis_thrstats_app_ctxt_get().
  *
  * \param stats Pointer to thread statistics structure
  * \param interval_s Time interval to analyze in seconds (0 = use default 3s)
