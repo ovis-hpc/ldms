@@ -66,6 +66,7 @@
 #include <pthread.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <semaphore.h>
 #include <sys/un.h>
 #include <ctype.h>
 #include <netdb.h>
@@ -253,15 +254,25 @@ void ldmsd_inband_cfg_mask_rm(mode_t mask)
 extern void ldmsd_strgp_close();
 
 static pthread_mutex_t cleanup_lock = PTHREAD_MUTEX_INITIALIZER;
-static int cleaned;
+static int cleanup_started;
 __attribute__((noreturn))
 void cleanup(int x, const char *reason)
 {
-	pthread_mutex_lock(&cleanup_lock);
-	if (cleaned) {
-		pthread_mutex_unlock(&cleanup_lock);
-		exit(x);
-	}
+        pthread_mutex_lock(&cleanup_lock);
+        if (cleanup_started) {
+                /*
+                 * Another thread is already cleaning up and will call
+                 * exit(). exit() is not thread-safe: running the atexit
+                 * handlers and library destructors from two threads at
+                 * once can double-free. Wait here for the process to end.
+                 */
+                pthread_mutex_unlock(&cleanup_lock);
+                for (;;)
+                        pause();
+        }
+        cleanup_started = 1;
+        pthread_mutex_unlock(&cleanup_lock);
+
 	int llevel = OVIS_LINFO;
 	if (x)
 		llevel = OVIS_LCRITICAL;
@@ -305,8 +316,6 @@ void cleanup(int x, const char *reason)
 
 	av_free(auth_opt);
 	auth_opt = NULL;
-	cleaned = 1;
-	pthread_mutex_unlock(&cleanup_lock);
 	exit(x);
 }
 
@@ -345,11 +354,69 @@ int ldmsd_logrotate() {
 	return 0;
 }
 
-void cleanup_sa(int signal, siginfo_t *info, void *arg)
+/*
+ * Termination signals are handled by a dedicated thread. The signal
+ * handler only records the signal and posts a semaphore (both are
+ * async-signal-safe). The signal thread then calls cleanup() in normal
+ * thread context. This keeps non-async-signal-safe work (logging, free(),
+ * exit()) out of signal context, and ensures that exactly one thread
+ * performs the shutdown no matter how many signals arrive or which
+ * threads they are delivered to.
+ *
+ * The signals are intentionally not blocked with pthread_sigmask(); a
+ * blocked mask would be inherited by child processes started with
+ * popen()/system()/fork(), which would then ignore SIGTERM and SIGINT.
+ */
+static pthread_t sig_thread;
+static sem_t sig_sem;
+static volatile sig_atomic_t sig_signo;
+static volatile sig_atomic_t sig_pid;
+
+static void sig_handler(int signo, siginfo_t *info, void *arg)
 {
-	ovis_log(NULL, OVIS_LINFO, "signo : %d\n", info->si_signo);
-	ovis_log(NULL, OVIS_LINFO, "si_pid: %d\n", info->si_pid);
-	cleanup(0, "signal to exit caught");
+        if (!sig_signo) {
+                sig_pid = info->si_pid;
+                sig_signo = signo;
+        }
+        sem_post(&sig_sem);
+}
+
+static void *sig_thread_proc(void *arg)
+{
+        while (sem_wait(&sig_sem) != 0)
+                ; /* EINTR */
+        ovis_log(NULL, OVIS_LINFO, "signo : %d\n", (int)sig_signo);
+        ovis_log(NULL, OVIS_LINFO, "si_pid: %d\n", (int)sig_pid);
+        cleanup(0, "signal to exit caught");
+        return NULL;
+}
+
+static void signal_init(void)
+{
+        struct sigaction action;
+        int rc;
+
+        if (sem_init(&sig_sem, 0, 0)) {
+                printf("sem_init() failed, errno %d\n", errno);
+                exit(1);
+        }
+        rc = pthread_create(&sig_thread, NULL, sig_thread_proc, NULL);
+        if (rc) {
+                printf("Failed to create the signal thread, error %d\n", rc);
+                exit(1);
+        }
+        pthread_setname_np(sig_thread, "ldmsd_signal");
+
+        memset(&action, 0, sizeof(action));
+        action.sa_sigaction = sig_handler;
+        action.sa_flags = SA_SIGINFO | SA_RESTART;
+        sigemptyset(&action.sa_mask);
+        sigaddset(&action.sa_mask, SIGHUP);
+        sigaddset(&action.sa_mask, SIGINT);
+        sigaddset(&action.sa_mask, SIGTERM);
+        sigaction(SIGHUP, &action, NULL);
+        sigaction(SIGINT, &action, NULL);
+        sigaction(SIGTERM, &action, NULL);
 }
 
 
@@ -2032,6 +2099,8 @@ int main(int argc, char *argv[])
 #ifdef DEBUG
 	mtrace();
 #endif /* DEBUG */
+        signal_init();
+
 	progname = argv[0];
 	struct ldms_version ldms_version;
 	struct ldmsd_version ldmsd_version;
@@ -2039,24 +2108,6 @@ int main(int argc, char *argv[])
 	ldmsd_plgn_int_version_get(&ldmsd_version);
 	int ret;
 	int op, op_idx;
-	struct sigaction action;
-	sigset_t sigset;
-	sigemptyset(&sigset);
-	sigaddset(&sigset, SIGUSR1);
-
-	memset(&action, 0, sizeof(action));
-	action.sa_sigaction = cleanup_sa;
-	action.sa_flags = SA_SIGINFO;
-	action.sa_mask = sigset;
-
-	sigaction(SIGHUP, &action, NULL);
-	sigaction(SIGINT, &action, NULL);
-	sigaction(SIGTERM, &action, NULL);
-
-	sigaddset(&sigset, SIGHUP);
-	sigaddset(&sigset, SIGINT);
-	sigaddset(&sigset, SIGTERM);
-	sigaddset(&sigset, SIGABRT);
 
 	log_init();
 
