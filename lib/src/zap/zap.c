@@ -973,9 +973,7 @@ void zap_thrstat_dump()
 void zap_thrstat_reset(zap_thrstat_t stats, struct timespec *now)
 {
 	struct ovis_thrstats *t = &stats->stats;
-	ovis_thrstats_reset(t, now);
-	if (t->app_reset_fn)
-		t->app_reset_fn(t->app_ctxt, now);
+	ovis_thrstats_reset(t, now); /* also resets the application context */
 }
 
 void zap_thrstat_reset_all(struct timespec *now)
@@ -1040,8 +1038,11 @@ void inline zap_thrstat_wait_end(void *arg)
 static double zap_utilization(zap_thrstat_t t, struct timespec now)
 {
 	struct ovis_thrstats_result res;
+	double u;
 	ovis_thrstats_result_get(&t->stats, 0, &res);
-	return (double)res.active_us/(double)res.interval_us;
+	u = (double)res.active_us/(double)res.interval_us;
+	ovis_thrstats_result_cleanup(&res);
+	return u;
 }
 
 struct zap_thrstat_result *zap_thrstat_get_result(uint64_t interval_s)
@@ -1089,19 +1090,23 @@ struct timespec *zap_ep_thrstat_wait_end(zap_ep_t zep)
 	return &zep->thread->stat->stats.wait_end;
 }
 
-int zap_thrstat_ctxt_set(zap_ep_t zep, void *ctxt, ovis_thrstats_app_reset_fn reset_fn)
+int zap_thrstat_ctxt_set(zap_ep_t zep, void *ctxt,
+			 ovis_thrstats_app_reset_fn reset_fn,
+			 ovis_thrstats_app_dup_fn dup_fn,
+			 ovis_thrstats_app_free_fn free_fn)
 {
 	zap_thrstat_t thrstat = (zep->thread)?(zep->thread->stat):NULL;
 	if (!thrstat)
-		return EBUSY;
-	return ovis_thrstats_app_ctxt_set(&thrstat->stats, ctxt, reset_fn);
+		return ESRCH;
+	return ovis_thrstats_app_ctxt_set(&thrstat->stats, ctxt, reset_fn,
+					                 dup_fn, free_fn);
 }
 
 void *zap_thrstat_ctxt_get(zap_ep_t zep)
 {
 	zap_thrstat_t thrstat = (zep->thread)?(zep->thread->stat):NULL;
 	if (!thrstat) {
-		errno = EBUSY;
+		errno = ESRCH;
 		return NULL;
 	}
 	return ovis_thrstats_app_ctxt_get(&thrstat->stats);
