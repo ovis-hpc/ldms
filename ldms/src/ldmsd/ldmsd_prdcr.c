@@ -1028,7 +1028,6 @@ ldmsd_prdcr_new_with_auth(const char *name, const char *xprt_name,
 		const char *auth, uid_t uid, gid_t gid, int perm, int rail,
 		int64_t quota, int64_t rx_rate, int cache_ip)
 {
-	extern struct rbt *cfgobj_trees[];
 	struct ldmsd_prdcr *prdcr;
 	ldmsd_auth_t auth_dom = NULL;
 
@@ -1051,14 +1050,18 @@ ldmsd_prdcr_new_with_auth(const char *name, const char *xprt_name,
 	prdcr->rail = rail;
 	prdcr->quota = quota;
 	prdcr->rx_rate = rx_rate;
+	errno = ENOMEM;
 	prdcr->host_name = strdup(host_name);
 	if (!prdcr->host_name)
 		goto out;
 	prdcr->xprt_name = strdup(xprt_name);
+	if (!prdcr->xprt_name)
+		goto out;
 	if ((type == LDMSD_PRDCR_TYPE_ACTIVE) || (type == LDMSD_PRDCR_TYPE_BRIDGE)) {
 		/* The producer needs the port information to send the connection request */
 		/* Verify that the port_no exists. */
 		if (!prdcr->port_no) {
+			errno = EINVAL;
 			goto out;
 		}
 	}
@@ -1078,6 +1081,7 @@ ldmsd_prdcr_new_with_auth(const char *name, const char *xprt_name,
 		errno = ENOENT;
 		goto out;
 	}
+	errno = ENOMEM;
 	prdcr->conn_auth_dom_name = strdup(auth_dom->obj.name);
 	if (!prdcr->conn_auth_dom_name)
 		goto out;
@@ -1091,15 +1095,17 @@ ldmsd_prdcr_new_with_auth(const char *name, const char *xprt_name,
 	}
 
 	ldmsd_task_init(&prdcr->task);
+	ldmsd_cfgobj_put(&auth_dom->obj, "find");
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&prdcr->obj.ref, prdcr->obj.name, stderr);
 #endif
 	ldmsd_cfgobj_unlock(&prdcr->obj);
 	return prdcr;
 out:
-	rbt_del(cfgobj_trees[LDMSD_CFGOBJ_PRDCR], &prdcr->obj.rbn);
+	if (auth_dom)
+		ldmsd_cfgobj_put(&auth_dom->obj, "find");
 	ldmsd_cfgobj_unlock(&prdcr->obj);
-	ldmsd_prdcr_put(prdcr, "cfgobj_tree");
+	ldmsd_cfgobj_del(&prdcr->obj);
 	return NULL;
 }
 
@@ -1230,14 +1236,14 @@ int ldmsd_prdcr_start(const char *name, const char *interval_str,
 		return ENOENT;
 	if (interval_str) {
 		rc = ovis_time_str2us(interval_str, &reconnect);
-		if (rc)
-			return EINVAL;
-		if (reconnect <= 0)
-			return -EINVAL;
+		if (rc || reconnect <= 0) {
+			rc = EINVAL;
+			goto out;
+		}
 		prdcr->conn_intrvl_us = reconnect;
 	}
 	rc = __ldmsd_prdcr_start(prdcr, ctxt);
-	ldmsd_prdcr_get(prdcr, "start");
+out:
 	ldmsd_prdcr_put(prdcr, "find");
 	return rc;
 }
