@@ -283,11 +283,6 @@ ldmsd_sampler_add(const char *cfg_name,
 		if (rc)
 			goto err;
 	}
-	/*
-	 * Taken before the sampler is unlocked so that ldmsd_term_plugin()
-	 * cannot put it before it exists; put back in ldmsd_term_plugin().
-	 */
-	ldmsd_sampler_get(sampler, "load");
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&sampler->cfg.ref, sampler->cfg.name, stderr);
 #endif
@@ -342,11 +337,6 @@ ldmsd_store_add(const char *cfg_name,
 		if (rc)
 			goto err;
 	}
-	/*
-	 * Taken before the store is unlocked so that ldmsd_term_plugin()
-	 * cannot put it before it exists; put back in ldmsd_term_plugin().
-	 */
-	ldmsd_store_get(store, "load");
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&store->cfg.ref, store->cfg.name, stderr);
 #endif
@@ -528,7 +518,7 @@ int ldmsd_term_plugin(char *cfg_name)
 	sampler = ldmsd_sampler_find_get(cfg_name);
 	if (sampler) {
 		/*
-		 * Make sure it only has 'find', 'load', 'init', and
+		 * Make sure it only has 'find', 'init', and
 		 * 'cfgobj_tree' references, i.e. it is not running
 		 */
 #ifdef _CFG_REF_DUMP_
@@ -577,7 +567,6 @@ int ldmsd_term_plugin(char *cfg_name)
 			free(_set);
 		}
 		ldmsd_cfgobj_rm(&sampler->cfg);
-		ldmsd_sampler_put(sampler, "load");
 		ldmsd_sampler_put(sampler, "init");
 		ldmsd_sampler_find_put(sampler);
 	} else {
@@ -587,7 +576,7 @@ int ldmsd_term_plugin(char *cfg_name)
 			goto out;
 		}
 		/*
-		 * Make sure it only has 'find', 'load', 'init', and
+		 * Make sure it only has 'find', 'init', and
 		 * 'cfgobj_tree' references, i.e. it is not running
 		 */
 #ifdef _CFG_REF_DUMP_
@@ -619,7 +608,6 @@ int ldmsd_term_plugin(char *cfg_name)
 		ldmsd_cfgobj_unlock(&store->cfg);
 		__ldmsd_cfgobj_tree_remove(&store->cfg);
 
-		ldmsd_store_put(store, "load");
 		ldmsd_store_put(store, "init");
 		ldmsd_store_find_put(store);
 	}
