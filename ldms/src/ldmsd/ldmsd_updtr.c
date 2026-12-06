@@ -81,7 +81,7 @@ void ldmsd_updtr___del(ldmsd_cfgobj_t obj)
 		rbn = rbt_min(&updtr->prdcr_tree);
 		rbt_del(&updtr->prdcr_tree, rbn);
 		prdcr_ref = container_of(rbn, struct ldmsd_prdcr_ref, rbn);
-		ldmsd_cfgobj_put(&prdcr_ref->prdcr->obj, "init");
+		ldmsd_prdcr_put(prdcr_ref->prdcr, "updtr_prdcr_ref");
 		free(prdcr_ref);
 	}
 	ldmsd_cfgobj___del(obj);
@@ -216,11 +216,18 @@ typedef struct prdset_update_ctxt {
 	ldmsd_updtr_t updtr;
 } *prdset_update_ctxt_t;
 
-static void updtr_update_cb(ldms_t t, ldms_set_t set, int status, void *arg)
+/*
+ * Process a completed update or push of a producer set.
+ *
+ * \p updtr is the updater that issued a pull update, used only for its
+ * update time histogram. It is NULL for pushes: a push callback is
+ * registered on the set itself and can be delivered after the updater
+ * has cancelled the push and gone away.
+ */
+static void __updtr_set_updated(ldmsd_prdcr_set_t prd_set, ldmsd_updtr_t updtr,
+				ldms_set_t set, int status)
 {
 	uint64_t gn, push_it = 0;
-	prdset_update_ctxt_t updt_ctxt = arg;
-	ldmsd_prdcr_set_t prd_set = updt_ctxt->prdset;
 	int errcode;
 	double update_time_us;
 
@@ -228,7 +235,8 @@ static void updtr_update_cb(ldms_t t, ldms_set_t set, int status, void *arg)
 	clock_gettime(CLOCK_REALTIME, &prd_set->updt_stat.end);
 	ldmsd_stat_update(&prd_set->updt_stat, &prd_set->updt_stat.start, &prd_set->updt_stat.end);
 	update_time_us = ldmsd_ts_diff_usec(&prd_set->updt_stat.end, &prd_set->updt_stat.start);
-	ovis_histogram_update(&updt_ctxt->updtr->hist, update_time_us);
+	if (updtr)
+		ovis_histogram_update(&updtr->hist, update_time_us);
 
 	errcode = LDMS_UPD_ERROR(status);
 	ovis_log(updtr_log, OVIS_LDEBUG, "Update complete for Set %s with status %#x\n",
@@ -266,7 +274,7 @@ static void updtr_update_cb(ldms_t t, ldms_set_t set, int status, void *arg)
 		set_snapshot = ldms_set_snapshot_create(set);
 		if (!set_snapshot) {
 			ovis_log(NULL, OVIS_LCRIT, "Memory allocation failure\n");
-			return;
+			goto set_ready;
 		}
 		LIST_FOREACH(str_ref, &prd_set->strgp_list, entry) {
 			ldmsd_strgp_t strgp = str_ref->strgp;
@@ -296,17 +304,27 @@ out:
 						prd_set->inst_name);
 		}
 	}
-	if (0 == (status & (LDMS_UPD_F_PUSH|LDMS_UPD_F_MORE))) {
-		/* Put reference taken before calling ldms_xprt_update. */
-		ldmsd_prdcr_set_ref_put(prd_set);
+}
 
-		/* Cleanup prdcr_update_ctxt */
-		ldmsd_prdcr_set_ref_put(updt_ctxt->prdset);
+/* Pull update completion; \c arg is the prdset_update_ctxt of the request. */
+static void updtr_update_cb(ldms_t t, ldms_set_t set, int status, void *arg)
+{
+	prdset_update_ctxt_t updt_ctxt = arg;
+	ldmsd_prdcr_set_t prd_set = updt_ctxt->prdset;
+
+	__updtr_set_updated(prd_set, updt_ctxt->updtr, set, status);
+	if (0 == (status & LDMS_UPD_F_MORE)) {
+		/* Put the references taken before calling ldms_xprt_update. */
+		ldmsd_prdcr_set_ref_put(prd_set);
 		ldmsd_updtr_put(updt_ctxt->updtr, "update_ctxt");
 		free(updt_ctxt);
 	}
+}
 
-	return;
+/* Push completion; \c arg is the producer set registered for push. */
+static void updtr_push_cb(ldms_t t, ldms_set_t set, int status, void *arg)
+{
+	__updtr_set_updated(arg, NULL, set, status);
 }
 
 struct str_list_ent_s {
@@ -358,7 +376,6 @@ static int schedule_set_updates(ldmsd_prdcr_set_t prd_set, ldmsd_updtr_task_t ta
 	if (!updtr->push_flags) {
 		op_s = "Updating";
 		prd_set->state = LDMSD_PRDCR_SET_STATE_UPDATING;
-		ldmsd_prdcr_set_ref_get(prd_set);
 		flags = ldmsd_group_check(prd_set->set);
 		if (flags & LDMSD_GROUP_IS_GROUP) {
 			/* This is a group */
@@ -380,14 +397,21 @@ static int schedule_set_updates(ldmsd_prdcr_set_t prd_set, ldmsd_updtr_task_t ta
 					 * is received before the DIR_ADD
 					 * of this set member (pset).
 					 *
-					 * Thus, do the lookup here.
+					 * Thus, do the lookup here. The
+					 * reference is put back in
+					 * __ldmsd_prdset_lookup_cb().
 					 */
+					ldmsd_prdcr_set_ref_get(pset);
+					pset->state = LDMSD_PRDCR_SET_STATE_LOOKUP;
 					rc = ldms_xprt_lookup(pset->prdcr->xprt,
 							      pset->inst_name,
 							      LDMS_LOOKUP_BY_INSTANCE,
 							      __ldmsd_prdset_lookup_cb, pset);
-					if (rc)
+					if (rc) {
+						pset->state = LDMSD_PRDCR_SET_STATE_START;
+						ldmsd_prdcr_set_ref_put(pset);
 						goto out;
+					}
 				}
 				if (pset->state != LDMSD_PRDCR_SET_STATE_READY)
 					continue; /* It is OK. The set might not be ready */
@@ -408,19 +432,23 @@ static int schedule_set_updates(ldmsd_prdcr_set_t prd_set, ldmsd_updtr_task_t ta
 				rc = ENOMEM;
 				goto out;
 			}
+			/* The references are put back in updtr_update_cb(). */
 			ldmsd_prdcr_set_ref_get(prd_set);
 			upd_ctxt->prdset = prd_set;
 			upd_ctxt->updtr = ldmsd_updtr_get(updtr, "update_ctxt");
 			rc = ldms_xprt_update(prd_set->set, updtr_update_cb, upd_ctxt);
-			if (rc)
+			if (rc) {
+				ldmsd_updtr_put(updtr, "update_ctxt");
+				ldmsd_prdcr_set_ref_put(prd_set);
 				free(upd_ctxt);
+			}
 		}
 	} else if (0 == (prd_set->push_flags & LDMSD_PRDCR_SET_F_PUSH_REG)) {
 		op_s = "Registering push for";
 		if (updtr->push_flags & LDMSD_UPDTR_F_PUSH_CHANGE)
 			push_flags = LDMS_XPRT_PUSH_F_CHANGE;
 		rc = ldms_xprt_register_push(prd_set->set, push_flags,
-					     updtr_update_cb, prd_set);
+					     updtr_push_cb, prd_set);
 		if (rc) {
 			/* This message does not repeat */
 			ovis_log(updtr_log, OVIS_LERROR, "Register push error %d Set %s\n",
@@ -436,10 +464,15 @@ out:
 		free(ent);
 	}
 	if (rc) {
+		/*
+		 * No update callback is coming to move the set back to
+		 * READY, and schedule_prdset_updates() skips a set that
+		 * is UPDATING.
+		 */
+		if (prd_set->state == LDMSD_PRDCR_SET_STATE_UPDATING)
+			prd_set->state = LDMSD_PRDCR_SET_STATE_READY;
 		ovis_log(updtr_log, OVIS_LINFO, "Synchronous error %d: %s Set %s\n",
 						rc, op_s, prd_set->inst_name);
-		if (!updtr->push_flags)
-			ldmsd_prdcr_set_ref_put(prd_set);
 	}
 	return rc;
 }
@@ -972,6 +1005,10 @@ ldmsd_updtr_new_with_auth(const char *name, char *interval_str, char *offset_str
 	if (!updtr)
 		return NULL;
 
+	/* ldmsd_updtr___del() walks these, so initialize them first. */
+	rbt_init(&updtr->prdcr_tree, prdcr_ref_cmp);
+	LIST_INIT(&updtr->match_list);
+	rbt_init(&updtr->task_tree, ldmsd_updtr_schedule_cmp);
 	updtr->state = LDMSD_UPDTR_STATE_STOPPED;
 	updtr->default_task.is_default = 1;
 	updtr->is_auto_task = is_auto_task;
@@ -996,9 +1033,6 @@ ldmsd_updtr_new_with_auth(const char *name, char *interval_str, char *offset_str
 	updtr_task_init(&updtr->default_task, updtr, 1, interval_us, offset_us);
 	updtr_task_init(&updtr->tree_mgmt_task, updtr, 1, UPDTR_TREE_MGMT_TASK_INTRVL,
 							LDMSD_UPDT_HINT_OFFSET_NONE);
-	rbt_init(&updtr->prdcr_tree, prdcr_ref_cmp);
-	LIST_INIT(&updtr->match_list);
-	rbt_init(&updtr->task_tree, ldmsd_updtr_schedule_cmp);
 	updtr->push_flags = push_flags;
 	ovis_histogram_init(&updtr->hist, 0, 0, OVIS_HISTOGRAM_SCALE_LINEAR); /* Use the default number of warmup samples and number of bins */
 	ldmsd_cfgobj_unlock(&updtr->obj);
@@ -1008,7 +1042,7 @@ ldmsd_updtr_new_with_auth(const char *name, char *interval_str, char *offset_str
 	return updtr;
 einval:
 	ldmsd_cfgobj_unlock(&updtr->obj);
-	ldmsd_updtr_put(updtr, "init");
+	ldmsd_cfgobj_del(&updtr->obj);
 	errno = EINVAL;
 	return NULL;
 }
@@ -1050,21 +1084,9 @@ int ldmsd_updtr_del(const char *updtr_name, ldmsd_sec_ctxt_t ctxt)
 	}
 
 	/*
-	 * Remove our references on our producers
-	 */
-	struct rbn *rbn;
-	ldmsd_prdcr_ref_t ref;
-	rbn = rbt_min(&updtr->prdcr_tree);
-	while (rbn) {
-		ref = container_of(rbn, struct ldmsd_prdcr_ref, rbn);
-		ldmsd_prdcr_put(ref->prdcr, "updtr_prdcr_ref");
-		rbt_del(&updtr->prdcr_tree, rbn);
-		rbn = rbn_succ(rbn);
-		free(ref);
-	}
-	/*
 	 * Check that only 'init', 'find', and 'cfgobj_tree' references
-	 * remain.
+	 * remain. The references on our producers are put back in
+	 * ldmsd_updtr___del(), so a failed delete leaves the updater intact.
 	 */
 	if (ldmsd_cfgobj_refcount(&updtr->obj) > 3) {
 		rc = EBUSY;
@@ -1073,7 +1095,7 @@ int ldmsd_updtr_del(const char *updtr_name, ldmsd_sec_ctxt_t ctxt)
 
 	rbt_del(cfgobj_trees[LDMSD_CFGOBJ_UPDTR], &updtr->obj.rbn);
 	ldmsd_updtr_put(updtr, "cfgobj_tree"); /* tree reference */
-	ldmsd_updtr_put(updtr, "init"); /* tree reference */
+	ldmsd_updtr_put(updtr, "init"); /* create reference */
 	rc = 0;
 	/* let-through */
 out_1:
