@@ -742,13 +742,15 @@ int publish_kernel(const char *setfile)
 	return 0;
 }
 
+/*
+ * Called from plugin_sampler_cb() when sample() fails. Only unschedule
+ * the event: this runs on the scheduler thread, which cannot join an
+ * exclusive thread. The sampler stays RUNNING, so ldmsd_sampler_stop()
+ * still releases the scheduler and the "start" reference.
+ */
 static void stop_sampler(ldmsd_cfgobj_sampler_t samp)
 {
 	ovis_scheduler_event_del(samp->os, &samp->oev);
-	release_ovis_scheduler(samp->thread_id);
-	samp->os = NULL;
-	samp->thread_id = -1;
-	ldmsd_cfgobj_put(&samp->cfg, "start");
 }
 
 /*
