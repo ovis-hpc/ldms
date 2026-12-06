@@ -190,23 +190,31 @@ struct ldmsd_plugin_generic * load_plugin(const char *plugin_name, bool renaming
 		/* Verify that this plugin hasn't already been loaded
 		 * with another configuration name */
 		ldmsd_cfgobj_sampler_t sampler;
+		ldmsd_cfg_lock(LDMSD_CFGOBJ_SAMPLER);
 		for (sampler = ldmsd_sampler_first(); sampler; sampler = ldmsd_sampler_next(sampler)) {
 			if (0 == strcmp(sampler->plugin->name, plugin_name)) {
+				ldmsd_sampler_put(sampler, "iter");
+				ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
 				ovis_log(config_log, OVIS_LERROR,
 					 "The single instance plugin '%s' has already been loaded.\n",
 					 plugin_name);
 				goto err_2;
 			}
 		}
+		ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
 		ldmsd_cfgobj_store_t store;
+		ldmsd_cfg_lock(LDMSD_CFGOBJ_STORE);
 		for (store = ldmsd_store_first(); store; store = ldmsd_store_next(store)) {
 			if (0 == strcmp(store->plugin->name, plugin_name)) {
+				ldmsd_store_put(store, "iter");
+				ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
 				ovis_log(config_log, OVIS_LERROR,
 					 "The single instance plugin '%s' has already been loaded.\n",
 					 plugin_name);
 				goto err_2;
 			}
 		}
+		ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
 	}
 
 	plugin->name = strdup(plugin_name);
@@ -275,6 +283,11 @@ ldmsd_sampler_add(const char *cfg_name,
 		if (rc)
 			goto err;
 	}
+	/*
+	 * Taken before the sampler is unlocked so that ldmsd_term_plugin()
+	 * cannot put it before it exists; put back in ldmsd_term_plugin().
+	 */
+	ldmsd_sampler_get(sampler, "load");
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&sampler->cfg.ref, sampler->cfg.name, stderr);
 #endif
@@ -284,7 +297,15 @@ err:
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&sampler->cfg.ref, sampler->cfg.name, stderr);
 #endif
-	/* TODO: cleanup half created cfg obj */
+	/*
+	 * The constructor failed, so do not call the destructor, and the
+	 * caller unloads the plugin: free only the cfgobj.
+	 */
+	if (sampler->log)
+		ovis_log_deregister(sampler->log);
+	sampler->cfg.__del = ldmsd_cfgobj___del;
+	ldmsd_cfgobj_unlock(&sampler->cfg);
+	ldmsd_cfgobj_del(&sampler->cfg);
 	errno = rc;
 	return NULL;
 }
@@ -321,13 +342,26 @@ ldmsd_store_add(const char *cfg_name,
 		if (rc)
 			goto err;
 	}
+	/*
+	 * Taken before the store is unlocked so that ldmsd_term_plugin()
+	 * cannot put it before it exists; put back in ldmsd_term_plugin().
+	 */
+	ldmsd_store_get(store, "load");
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&store->cfg.ref, store->cfg.name, stderr);
 #endif
 	ldmsd_cfgobj_unlock(&store->cfg);
 	return store;
  err:
-	/* TODO: cleanup configuration object */
+	/*
+	 * The constructor failed, so do not call the destructor, and the
+	 * caller unloads the plugin: free only the cfgobj.
+	 */
+	if (store->log)
+		ovis_log_deregister(store->log);
+	store->cfg.__del = ldmsd_cfgobj___del;
+	ldmsd_cfgobj_unlock(&store->cfg);
+	ldmsd_cfgobj_del(&store->cfg);
 	errno = rc;
 	return NULL;
 }
@@ -449,7 +483,6 @@ int ldmsd_load_plugin(char *cfg_name, char *plugin_name,
 				 plugin_name);
 			goto err;
 		}
-		ldmsd_sampler_get(sampler, "load");
 		break;
 	case LDMSD_PLUGIN_STORE:
 		store = ldmsd_store_add(cfg_name,
@@ -463,7 +496,6 @@ int ldmsd_load_plugin(char *cfg_name, char *plugin_name,
 				 plugin_name);
 			goto err;
 		}
-		ldmsd_store_get(store, "load");
 		break;
 	default:
 		errno = EINVAL;
@@ -1342,6 +1374,7 @@ int ldmsd_cfgobjs_start(int (*filter)(ldmsd_cfgobj_t))
 			ovis_log(NULL, OVIS_LERROR,
 				  "prdcr_start failed, name: %s, rc: %d\n",
 				  obj->name, rc);
+			ldmsd_cfgobj_put(obj, "iter");
 			ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 			goto out;
 		}
@@ -1359,6 +1392,7 @@ int ldmsd_cfgobjs_start(int (*filter)(ldmsd_cfgobj_t))
 			ovis_log(NULL, OVIS_LERROR,
 				  "updtr_start failed, name: %s, rc: %d\n",
 				  obj->name, rc);
+			ldmsd_cfgobj_put(obj, "iter");
 			ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 			goto out;
 		}
@@ -1380,6 +1414,7 @@ int ldmsd_cfgobjs_start(int (*filter)(ldmsd_cfgobj_t))
 			ovis_log(NULL, OVIS_LERROR,
 				  "strgp_start failed, name: %s, rc: %d\n",
 				  obj->name, rc);
+			ldmsd_cfgobj_put(obj, "iter");
 			ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
 			goto out;
 		}
