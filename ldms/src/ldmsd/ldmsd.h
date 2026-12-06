@@ -376,8 +376,17 @@ struct store_stages_stats {
 	struct ldmsd_stat commit_stat; /* Time spent in writing, sending, committing to storage */
 };
 
+/*
+ * A storage policy applied to a producer set, on prd_set->strgp_list.
+ *
+ * ref_count: one reference for the list entry and one for each queued
+ * store event, so the stats a storage worker updates stay valid after
+ * the entry is unlinked. The "prdset_strgp_ref" reference on the strgp
+ * is put back when the last reference is put.
+ */
 typedef struct ldmsd_strgp_ref {
 	ldmsd_strgp_t strgp;
+	int ref_count;
 	void *decomp_ctxt;
 	struct ldmsd_stat store_stat; /* Statistics of total store duration */
 	struct store_stages_stats store_stages_stat; /* Statistics of store stages */
@@ -1566,6 +1575,9 @@ int __ldmsd_strgp_stop(ldmsd_strgp_t strgp, ldmsd_sec_ctxt_t ctxt);
 void ldmsd_prdcr_update(ldmsd_strgp_t strgp);
 void ldmsd_strgp_update(ldmsd_prdcr_set_t prd_set);
 int ldmsd_strgp_update_prdcr_set(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set);
+void ldmsd_strgp_ref_get(ldmsd_strgp_ref_t ref);
+void ldmsd_strgp_ref_put(ldmsd_strgp_ref_t ref);
+void ldmsd_strgp_ref_unlink(ldmsd_strgp_ref_t ref);
 int ldmsd_strgp_prdcr_add(const char *strgp_name, const char *regex_str,
 			  char *rep_buf, size_t rep_len, ldmsd_sec_ctxt_t ctxt);
 int ldmsd_strgp_prdcr_del(const char *strgp_name, const char *regex_str,

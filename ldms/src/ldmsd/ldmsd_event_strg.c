@@ -171,6 +171,11 @@ struct store_event_ctxt *store_event_ctxt_new(ldmsd_strgp_ref_t strgp_ref, ldms_
 	ldmsd_prdcr_set_ref_get(prd_set);
 	ctxt->prdset = prd_set;
 	ldmsd_strgp_get(strgp_ref->strgp, "store_event_ctxt_new");
+	/*
+	 * The strgp_ref may be unlinked from the producer set (e.g. the
+	 * strgp is stopped) before the worker runs; keep it allocated.
+	 */
+	ldmsd_strgp_ref_get(strgp_ref);
 	ctxt->strgp_ref = strgp_ref;
 	if (strgp_ref->strgp->decomp) {
 		ctxt->type = STORE_T_DECOMP;
@@ -187,11 +192,14 @@ struct store_event_ctxt *store_event_ctxt_new(ldmsd_strgp_ref_t strgp_ref, ldms_
 
 void store_event_ctxt_free(struct store_event_ctxt *ctxt)
 {
+	ldmsd_strgp_t strgp = ctxt->strgp_ref->strgp;
+
 	ovis_log(store_log, OVIS_LDEBUG, "store_ctxt_delete(%p, %p)\n", ctxt, ctxt->snapshot);
 	if (ctxt->row_list) {
-		ctxt->strgp_ref->strgp->decomp->release_rows(ctxt->strgp_ref->strgp, ctxt->row_list);
+		strgp->decomp->release_rows(strgp, ctxt->row_list);
 	}
-	ldmsd_strgp_put(ctxt->strgp_ref->strgp, "store_event_ctxt_new");
+	ldmsd_strgp_ref_put(ctxt->strgp_ref);
+	ldmsd_strgp_put(strgp, "store_event_ctxt_new");
 	ldmsd_prdcr_set_ref_put(ctxt->prdset);
 	ldms_set_snapshot_put(ctxt->snapshot, "store_event_ctxt_new");
 	free(ctxt);

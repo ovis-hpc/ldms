@@ -183,6 +183,7 @@ extern struct store_event_ctxt *store_event_ctxt_new(ldmsd_strgp_ref_t strgp_ref
 );
 
 extern int store_event_post(struct store_event_ctxt *ctxt);
+extern void store_event_ctxt_free(struct store_event_ctxt *ctxt);
 
 void ldmsd_strgp_ref_stats_init(ldmsd_strgp_ref_t strgp_ref, struct timespec *ts)
 {
@@ -269,11 +270,18 @@ static void strgp_update_fn(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set, ldms
 	}
 
 	rc = store_event_post(event_ctxt);
-	if (rc)
+	if (rc) {
+		/* Releases the rows and the references the context holds. */
+		store_event_ctxt_free(event_ctxt);
+		free(row_list);
+		row_list = NULL;
 		goto err;
+	}
 	return;
 
 err:
+	if (row_list && strgp->decomp)
+		strgp->decomp->release_rows(strgp, row_list);
 	free(row_list);
 
 	clock_gettime(CLOCK_REALTIME, &end);
@@ -546,9 +554,42 @@ out_1:
 static ldmsd_strgp_ref_t strgp_ref_new(ldmsd_strgp_t strgp)
 {
 	ldmsd_strgp_ref_t ref = calloc(1, sizeof *ref);
-	if (ref)
+	if (ref) {
 		ref->strgp = ldmsd_strgp_get(strgp, "prdset_strgp_ref");
+		ref->ref_count = 1; /* the prd_set->strgp_list entry */
+	}
 	return ref;
+}
+
+void ldmsd_strgp_ref_get(ldmsd_strgp_ref_t ref)
+{
+	__sync_fetch_and_add(&ref->ref_count, 1);
+}
+
+void ldmsd_strgp_ref_put(ldmsd_strgp_ref_t ref)
+{
+	if (__sync_sub_and_fetch(&ref->ref_count, 1))
+		return;
+	ldmsd_strgp_put(ref->strgp, "prdset_strgp_ref");
+	free(ref);
+}
+
+/*
+ * Remove \p ref from its producer set's strgp_list and put back the
+ * list's reference.
+ *
+ * Must be called with the producer set lock held.
+ */
+void ldmsd_strgp_ref_unlink(ldmsd_strgp_ref_t ref)
+{
+	ldmsd_strgp_t strgp = ref->strgp;
+
+	LIST_REMOVE(ref, entry);
+	if (ref->decomp_ctxt && strgp->decomp &&
+			strgp->decomp->decomp_ctxt_release)
+		strgp->decomp->decomp_ctxt_release(strgp, &ref->decomp_ctxt);
+	__atomic_fetch_sub(&strgp->prdset_cnt, 1, __ATOMIC_SEQ_CST);
+	ldmsd_strgp_ref_put(ref);
 }
 
 static ldmsd_strgp_ref_t strgp_ref_find(ldmsd_prdcr_set_t prd_set, ldmsd_strgp_t strgp)
@@ -677,12 +718,8 @@ int ldmsd_strgp_update_prdcr_set(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set)
 	ref = strgp_ref_find(prd_set, strgp);
 	switch (strgp->state) {
 	case LDMSD_STRGP_STATE_STOPPED:
-		if (ref) {
-			LIST_REMOVE(ref, entry);
-			ldmsd_strgp_put(ref->strgp, "prdset_strgp_ref");
-			ref->strgp = NULL;
-			free(ref);
-		}
+		if (ref)
+			ldmsd_strgp_ref_unlink(ref);
 		break;
 	case LDMSD_STRGP_STATE_RUNNING:
 		rc = EEXIST;
@@ -876,17 +913,18 @@ out_0:
 
 void ldmsd_strgp_close()
 {
-	ldmsd_strgp_t strgp = ldmsd_strgp_first();
-	while (strgp) {
+	ldmsd_strgp_t strgp;
+
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_STRGP);
+	for (strgp = ldmsd_strgp_first(); strgp;
+			strgp = ldmsd_strgp_next(strgp)) {
 		ldmsd_strgp_lock(strgp);
-		if (strgp->state != LDMSD_STRGP_STATE_RUNNING) {
-			goto next;
+		if (strgp->state == LDMSD_STRGP_STATE_RUNNING) {
+			ldmsd_task_stop(&strgp->task);
+			strgp_close(strgp);
+			strgp->state = LDMSD_STRGP_STATE_STOPPED;
 		}
-		ldmsd_task_stop(&strgp->task);
-		strgp_close(strgp);
-		strgp->state = LDMSD_STRGP_STATE_STOPPED;
 		ldmsd_strgp_unlock(strgp);
-next:
-		strgp = ldmsd_strgp_next(strgp);
 	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
 }
