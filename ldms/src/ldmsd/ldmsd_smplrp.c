@@ -157,7 +157,7 @@ static void smplrp_del_cb(ldmsd_cfgobj_t obj)
 		}
 	}
 	json_doc_free(p->json_doc);
-	free(p);
+	ldmsd_cfgobj___del(obj); /* frees the name and the config strings, too */
 }
 
 static inline
@@ -1227,10 +1227,14 @@ static void smplrp_on_msg_client_close(ldmsd_smplrp_t p)
 		TAILQ_FOREACH(act, &p->actions, entry) {
 			act->on_job_exit(act, job->job_id, json_empty_root());
 		}
+		free(job);
 
 		pthread_mutex_lock(&p->mutex);
 	}
+	pthread_mutex_unlock(&p->mutex);
 
+	/* start/stop/del check the state under the cfgobj lock */
+	ldmsd_smplrp_lock(p);
 	assert(p->state == LDMSD_SMPLRP_STOPPING);
 	p->state = LDMSD_SMPLRP_STOPPED;
 	p->msg_client = NULL;
