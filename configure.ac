@@ -635,9 +635,8 @@ AC_SUBST([LDFLAGS_READLINE])
 LIBS=$TMPLIBS
 
 dnl GEOPM telemetry support
-AC_MSG_CHECKING([for GEOPM telemetry library])
 AC_ARG_WITH([geopm],
-        [AS_HELP_STRING([--with-geopm],
+        [AS_HELP_STRING([--with-geopm@<:@=DIR@:>@],
                 [build GEOPM telemetry sampler @<:@default=check@:>@])],
                 [AS_IF([test "x$withval" != xyes -a "x$withval" != xno],
                         [GEOPM_CFLAGS="-I$withval/include"
@@ -654,19 +653,23 @@ AS_IF([test "x$with_geopm" != xno], [
         CFLAGS="$CFLAGS $GEOPM_CFLAGS"
         save_CPPFLAGS=$CPPFLAGS
         CPPFLAGS="$CPPFLAGS $GEOPM_CFLAGS"
-        AC_CHECK_HEADER(geopm_pio.h, [have_geopm=yes], [have_geopm=no])
-        AC_CHECK_HEADER(geopm_topo.h, [have_geopm=yes], [have_geopm=no])
-        AC_CHECK_LIB([geopmd], [geopm_pio_push_signal], [have_geopm=yes], [have_geopm=no])
-        AC_CHECK_LIB([geopmd], [geopm_pio_reset], [have_geopm=yes], [have_geopm=no])
+        have_geopm=yes
+        AC_CHECK_HEADER([geopm_pio.h], [], [have_geopm=no])
+        AC_CHECK_HEADER([geopm_topo.h], [], [have_geopm=no])
+        AC_CHECK_LIB([geopmd], [geopm_pio_push_signal], [:], [have_geopm=no])
+        AC_CHECK_LIB([geopmd], [geopm_pio_reset], [:], [have_geopm=no])
         CPPFLAGS=$save_CPPFLAGS
         CFLAGS=$save_CFLAGS
         LDFLAGS=$save_LDFLAGS
+        AS_IF([test "x$have_geopm" = xno -a "x$with_geopm" != xcheck],
+                [AC_MSG_ERROR([--with-geopm was given, but GEOPM headers or libgeopmd were not found])])
 ])
 AM_CONDITIONAL([ENABLE_GEOPM_SAMPLER], [test x$have_geopm = xyes])
 AM_COND_IF([ENABLE_GEOPM_SAMPLER],[
         AC_DEFINE([ENABLE_GEOPM_SAMPLER], [], [Build GEOPM telemetry sampler])
 ])
-AC_MSG_RESULT([$with_geopm])
+AC_MSG_CHECKING([whether to build GEOPM telemetry sampler])
+AC_MSG_RESULT([$have_geopm])
 
 dnl DAOS telemetry support
 AC_ARG_WITH([daos],
