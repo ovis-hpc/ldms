@@ -2602,13 +2602,13 @@ int prdcr_stream_status_handler(ldmsd_req_ctxt_t reqc)
 		pname = malloc(sizeof(*pname));
 		if (!pname) {
 			rc = ENOMEM;
-			goto free_ctxt;
+			goto err_unlock;
 		}
 		pname->str = strdup(prdcr->obj.name);
 		if (!pname->str) {
 			free(pname);
 			rc = ENOMEM;
-			goto free_ctxt;
+			goto err_unlock;
 		}
 		TAILQ_INSERT_TAIL(&ctxt->prdcr_list, pname, entry);
 	}
@@ -2637,6 +2637,8 @@ int prdcr_stream_status_handler(ldmsd_req_ctxt_t reqc)
 next_prdcr:
 		prdcr = ldmsd_prdcr_next(prdcr);
 	}
+	/* The loop ends early once every name has been handled. */
+	ldmsd_prdcr_put(prdcr, "iter");
 
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 	regfree(&regex);
@@ -2650,6 +2652,16 @@ next_prdcr:
 	free(prdcr_regex);
 	return 0;
 
+err_unlock:
+	ldmsd_prdcr_put(prdcr, "iter");
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
+	regfree(&regex);
+	while ((pname = TAILQ_FIRST(&ctxt->prdcr_list))) {
+		TAILQ_REMOVE(&ctxt->prdcr_list, pname, entry);
+		free(pname->str);
+		free(pname);
+	}
+	snprintf(reqc->line_buf, reqc->line_len, "Memory allocation failure.");
 send_resp_code:
 	reqc->errcode = rc;
 free_ctxt:
@@ -2768,7 +2780,7 @@ static int prdcr_status_handler(ldmsd_req_ctxt_t reqc)
 			reqc->errcode = EINVAL;
 			ldmsd_send_req_response(reqc, reqc->line_buf);
 			rc = 0;
-			goto out;
+			goto prdcr_put;
 		}
 	}
 
@@ -2790,6 +2802,7 @@ static int prdcr_status_handler(ldmsd_req_ctxt_t reqc)
 				continue;
 			rc = __prdcr_status_json_obj(reqc, prdcr, count, summary);
 			if (rc) {
+				ldmsd_prdcr_put(prdcr, "iter");
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 				goto out;
 			}
@@ -2934,6 +2947,7 @@ int __prdcr_set_status_json_obj(ldmsd_req_ctxt_t reqc)
 		rc = __prdcr_set_status_handler(reqc, prdcr, &count,
 						setname, schema);
 		ldmsd_prdcr_unlock(prdcr);
+		ldmsd_prdcr_put(prdcr, "find");
 		if (rc)
 			goto out;
 	} else {
@@ -2945,6 +2959,7 @@ int __prdcr_set_status_json_obj(ldmsd_req_ctxt_t reqc)
 							setname, schema);
 			ldmsd_prdcr_unlock(prdcr);
 			if (rc) {
+				ldmsd_prdcr_put(prdcr, "iter");
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 				goto out;
 			}
@@ -2998,6 +3013,8 @@ static int strgp_add_handler(ldmsd_req_ctxt_t reqc)
 	char *perm_s = NULL;
 	struct timespec flush_interval = {0, 0};
 	struct ldmsd_sec_ctxt sec_ctxt = {};
+	ldmsd_cfgobj_store_t store = NULL;
+	ldmsd_strgp_t strgp = NULL; /* set only if this request created it */
 
 	reqc->errcode = 0;
 
@@ -3058,7 +3075,7 @@ static int strgp_add_handler(ldmsd_req_ctxt_t reqc)
 	}
 
 
-	ldmsd_cfgobj_store_t store = ldmsd_store_find_get(plugin);
+	store = ldmsd_store_find_get(plugin);
 	if (!store) {
 		reqc->errcode = ENOENT;
 		cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
@@ -3076,7 +3093,7 @@ static int strgp_add_handler(ldmsd_req_ctxt_t reqc)
 	if (perm_s)
 		perm = strtol(perm_s, NULL, 0);
 
-	ldmsd_strgp_t strgp = ldmsd_strgp_new_with_auth(name, uid, gid, perm);
+	strgp = ldmsd_strgp_new_with_auth(name, uid, gid, perm);
 	if (!strgp) {
 		if (errno == EEXIST)
 			goto eexist;
@@ -3141,16 +3158,11 @@ eregex:
 	reqc->errcode = rc;
 	cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
 				"Regular expression error: %s", regex_err);
-	goto strgp_del;
+	goto send_reply;
 enomem:
 	reqc->errcode = ENOMEM;
 	cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
 				"Memory allocation failed.");
-	if (!strgp)
-		goto send_reply;
-	/* let through */
-strgp_del:
-	ldmsd_strgp_del(name, &sec_ctxt);
 	goto send_reply;
 eexist:
 	reqc->errcode = EEXIST;
@@ -3163,8 +3175,14 @@ einval:
 			"The attribute '%s' is required by strgp_add.",
 			attr_name);
 send_reply:
-	if (reqc->errcode)
+	/*
+	 * Only delete a strgp that this request created; on EEXIST, the
+	 * strgp with this name belongs to someone else.
+	 */
+	if (reqc->errcode && strgp)
 		ldmsd_strgp_del(name, &sec_ctxt);
+	if (store)
+		ldmsd_store_find_put(store);
 	ldmsd_send_req_response(reqc, reqc->line_buf);
 	free(name);
 	free(plugin);
@@ -3689,6 +3707,8 @@ static int strgp_status_handler(ldmsd_req_ctxt_t reqc)
 			strgp = ldmsd_strgp_next(strgp)) {
 			rc = __strgp_status_json_obj(reqc, strgp, strgp_cnt);
 			if (rc) {
+				ldmsd_strgp_put(strgp, "iter");
+				strgp = NULL;
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
 				goto out;
 			}
@@ -4380,6 +4400,8 @@ static int updtr_match_list_handler(ldmsd_req_ctxt_t reqc)
 				updtr = ldmsd_updtr_next(updtr)) {
 			rc = __updtr_match_list_json_obj(reqc, updtr, updtr_cnt);
 			if (rc) {
+				ldmsd_updtr_put(updtr, "iter");
+				updtr = NULL;
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 				goto out;
 			}
@@ -4733,6 +4755,8 @@ static int updtr_status_handler(ldmsd_req_ctxt_t reqc)
 				updtr = ldmsd_updtr_next(updtr)) {
 			rc = __updtr_status_json_obj(reqc, updtr, updtr_cnt);
 			if (rc) {
+				ldmsd_updtr_put(updtr, "iter");
+				updtr = NULL;
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 				goto out;
 			}
@@ -4861,12 +4885,16 @@ static int updtr_task_status_handler(ldmsd_req_ctxt_t reqc)
 			if (updtr_count) {
 				rc = linebuf_printf(reqc, ",\n");
 				if (rc) {
+					ldmsd_updtr_put(updtr, "iter");
+					updtr = NULL;
 					ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 					goto err;
 				}
 			}
 			rc = __updtr_task_tree_json_obj(reqc, updtr);
 			if (rc) {
+				ldmsd_updtr_put(updtr, "iter");
+				updtr = NULL;
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 				goto err;
 			}
@@ -5025,6 +5053,8 @@ static int prdcr_hint_tree_status_handler(ldmsd_req_ctxt_t reqc)
 			if (prdcr_count) {
 				rc = linebuf_printf(reqc, ",\n");
 				if (rc) {
+					ldmsd_prdcr_put(prdcr, "iter");
+					prdcr = NULL;
 					ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 					goto intr_err;
 				}
@@ -5033,6 +5063,8 @@ static int prdcr_hint_tree_status_handler(ldmsd_req_ctxt_t reqc)
 			rc = __prdcr_hint_set_tree_json_obj(reqc, prdcr);
 			ldmsd_prdcr_unlock(prdcr);
 			if (rc) {
+				ldmsd_prdcr_put(prdcr, "iter");
+				prdcr = NULL;
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 				goto intr_err;
 			}
@@ -5559,6 +5591,7 @@ int __plugn_status_json_obj(ldmsd_req_ctxt_t reqc)
 		if (count) {
 			rc = linebuf_printf(reqc, ",\n");
 			if (rc) {
+				ldmsd_sampler_put(samp, "iter");
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
 				goto err;
 			}
@@ -5573,6 +5606,7 @@ int __plugn_status_json_obj(ldmsd_req_ctxt_t reqc)
 			samp->api->base.flags & LDMSD_PLUGIN_MULTI_INSTANCE ? "M" : "S",
 			samp->plugin->libpath);
 		if (rc) {
+			ldmsd_sampler_put(samp, "iter");
 			ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
 			goto err;
 		}
@@ -5583,6 +5617,7 @@ int __plugn_status_json_obj(ldmsd_req_ctxt_t reqc)
 		if (count) {
 			rc = linebuf_printf(reqc, ",\n");
 			if (rc) {
+				ldmsd_store_put(store, "iter");
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
 				goto err;
 			}
@@ -5597,6 +5632,7 @@ int __plugn_status_json_obj(ldmsd_req_ctxt_t reqc)
 				store->api->base.flags & LDMSD_PLUGIN_MULTI_INSTANCE ? "M" : "S",
 				store->plugin->libpath);
 		if (rc) {
+			ldmsd_store_put(store, "iter");
 			ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
 			goto err;
 		}
@@ -5734,8 +5770,8 @@ static int plugn_config_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_cfgobj_t cfg;
 	char *attr_copy = NULL;
 	size_t cnt = 0;
-	ldmsd_cfgobj_sampler_t sampler;
-	ldmsd_cfgobj_store_t store;
+	ldmsd_cfgobj_sampler_t sampler = NULL;
+	ldmsd_cfgobj_store_t store = NULL;
 
 	reqc->errcode = 0;
 
@@ -5756,11 +5792,10 @@ static int plugn_config_handler(ldmsd_req_ctxt_t reqc)
 			goto send_reply;
 		}
 		cfg = &store->cfg;
-		ldmsd_store_find_put(store);
 	} else {
 		cfg = &sampler->cfg;
-		ldmsd_sampler_find_put(sampler);
 	}
+	/* The "find" reference is held until send_reply. */
 
 	config_attr = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_STRING);
 	if (!config_attr) {
@@ -5865,6 +5900,10 @@ einval:
 			attr_name);
 	goto send_reply;
 send_reply:
+	if (sampler)
+		ldmsd_sampler_find_put(sampler);
+	if (store)
+		ldmsd_store_find_put(store);
 	ldmsd_send_req_response(reqc, reqc->line_buf);
 	free(instance_name);
 	free(config_attr);
@@ -5896,8 +5935,11 @@ static int __plugn_usage_string(ldmsd_req_ctxt_t reqc)
 		} else {
 			rc = linebuf_printf(reqc, "%s\n", samp->cfg.name);
 		}
-		if (rc)
+		if (rc) {
+			ldmsd_sampler_put(samp, "iter");
+			ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
 			goto out;
+		}
 		count++;
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
@@ -5913,8 +5955,11 @@ static int __plugn_usage_string(ldmsd_req_ctxt_t reqc)
 		} else {
 			rc = linebuf_printf(reqc, "%s\n", store->cfg.name);
 		}
-		if (rc)
+		if (rc) {
+			ldmsd_store_put(store, "iter");
+			ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
 			goto out;
+		}
 		count++;
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
@@ -6739,16 +6784,18 @@ static int __greeting_path_req_handler(ldmsd_req_ctxt_t reqc)
 		attr.discrim = 0;
 		ldmsd_append_reply(reqc, (char *)&attr.discrim, sizeof(attr.discrim), LDMSD_REQ_EOM_F);
 	} else {
-		ldmsd_prdcr_lock(prdcr);
 		char *ctxt = strdup(myself);
 		if (!ctxt) {
 			ovis_log(config_log, OVIS_LCRITICAL, "Out of memory\n");
+			ldmsd_prdcr_put(prdcr, "iter");
 			return ENOMEM;
 		}
+		ldmsd_prdcr_lock(prdcr);
 		rcmd = alloc_req_cmd_ctxt(prdcr->xprt, ldms_xprt_msg_max(prdcr->xprt),
 						LDMSD_GREETING_REQ, reqc,
 						__greeting_path_resp_handler, ctxt);
 		ldmsd_prdcr_unlock(prdcr);
+		ldmsd_prdcr_put(prdcr, "iter");
 		if (!rcmd) {
 			reqc->errcode = ENOMEM;
 			ldmsd_send_req_response(reqc, "Out of Memory");
@@ -8220,6 +8267,7 @@ static void __prdset_stats_reset(struct timespec *now, int reset_flags)
 	ldmsd_prdcr_set_t prdset;
 	struct rbn *rbn;
 
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR);
 	for (prdcr = ldmsd_prdcr_first(); prdcr; prdcr = ldmsd_prdcr_next(prdcr)) {
 		ldmsd_prdcr_lock(prdcr);
 		RBT_FOREACH(rbn, &prdcr->set_tree) {
@@ -8228,6 +8276,7 @@ static void __prdset_stats_reset(struct timespec *now, int reset_flags)
 		}
 		ldmsd_prdcr_unlock(prdcr);
 	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 }
 
 /**
@@ -9936,6 +9985,9 @@ static int update_time_stats_handler(ldmsd_req_ctxt_t reqc)
 			goto out;
 		}
 		rc = __upd_time_stats_json_obj(reqc, updtr, summary);
+		ldmsd_updtr_put(updtr, "find");
+		if (rc)
+			goto err;
 	} else {
 		ldmsd_cfg_lock(LDMSD_CFGOBJ_UPDTR);
 		for (updtr = ldmsd_updtr_first(); updtr;
@@ -9943,12 +9995,14 @@ static int update_time_stats_handler(ldmsd_req_ctxt_t reqc)
 			if (cnt) {
 				rc = linebuf_printf(reqc, ",");
 				if (rc) {
+					ldmsd_updtr_put(updtr, "iter");
 					ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 					goto err;
 				}
 			}
 			rc = __upd_time_stats_json_obj(reqc, updtr, summary);
 			if (rc) {
+				ldmsd_updtr_put(updtr, "iter");
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 				goto err;
 			}
@@ -10281,6 +10335,7 @@ static int store_time_stats_handler(ldmsd_req_ctxt_t reqc)
 			pthread_mutex_unlock(&prdset->lock);
 			if (rc) {
 				ldmsd_prdcr_unlock(prdcr);
+				ldmsd_prdcr_put(prdcr, "iter");
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 				goto err;
 			}
@@ -10335,6 +10390,7 @@ err:
 		rc = 0;
 	ldmsd_send_req_response(reqc, reqc->line_buf);
 out:
+	ldmsd_strgp_put(strgp, "find");
 	free(name);
 	json_doc_free(jdoc);
 	jbuf_free(jbuf);
@@ -10344,10 +10400,12 @@ out:
 static void __updtr_stats_reset()
 {
 	ldmsd_updtr_t updtr;
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_UPDTR);
 	for (updtr = ldmsd_updtr_first(); updtr;
 		updtr = ldmsd_updtr_next(updtr)) {
 		ovis_histogram_reset(&updtr->hist);
 	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 }
 
 static int stats_reset_handler(ldmsd_req_ctxt_t reqc)
@@ -11076,6 +11134,16 @@ extern int prdcr_ref_cmp(void *a, const void *b);
 static void prdcr_listen___del(ldmsd_cfgobj_t obj)
 {
 	ldmsd_prdcr_listen_t pl = (ldmsd_prdcr_listen_t)obj;
+	struct rbn *rbn;
+	ldmsd_prdcr_ref_t pref;
+
+	/* Put back the references on the advertised producers. */
+	while ((rbn = rbt_min(&pl->prdcr_tree))) {
+		rbt_del(&pl->prdcr_tree, rbn);
+		pref = container_of(rbn, struct ldmsd_prdcr_ref, rbn);
+		ldmsd_prdcr_put(pref->prdcr, "updtr_prdcr_ref");
+		free(pref);
+	}
 	if (pl->cidr_str)
 		free((char*)pl->cidr_str);
 	if (pl->hostname_regex_s) {
@@ -11149,6 +11217,8 @@ static int prdcr_listen_add_handler(ldmsd_req_ctxt_t reqc)
 		else
 			goto enomem;
 	}
+	/* prdcr_listen___del() walks this, so initialize it first. */
+	rbt_init(&pl->prdcr_tree, prdcr_ref_cmp);
 
 	pl->auto_start = 1;
 	if (disabled_start) {
@@ -11322,7 +11392,6 @@ static int prdcr_listen_add_handler(ldmsd_req_ctxt_t reqc)
 	advtr_xprt = NULL;
 
 update_prdcr_tree:
-	rbt_init(&pl->prdcr_tree, prdcr_ref_cmp);
 	ldmsd_cfgobj_unlock(&pl->obj);
 
 send_reply:
@@ -11418,7 +11487,8 @@ static int prdcr_listen_del_handler(ldmsd_req_ctxt_t reqc)
 			goto send_reply;
 		}
 
-		if (ldmsd_cfgobj_refcount(&pl->obj) > 2) {
+		/* Only the 'init', 'cfgobj_tree', and 'iter' references may remain. */
+		if (ldmsd_cfgobj_refcount(&pl->obj) > 3) {
 			ldmsd_cfgobj_unlock(&pl->obj);
 			ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR_LISTEN);
 			reqc->errcode = EBUSY;
@@ -11430,6 +11500,7 @@ static int prdcr_listen_del_handler(ldmsd_req_ctxt_t reqc)
 
 		rbt_del(cfgobj_trees[LDMSD_CFGOBJ_PRDCR_LISTEN], &pl->obj.rbn);
 		ldmsd_cfgobj_put(&pl->obj, "cfgobj_tree"); /* Put back the reference from the tree */
+		ldmsd_cfgobj_put(&pl->obj, "init"); /* create reference */
 		ldmsd_cfgobj_unlock(&pl->obj);
 		goto unlock_tree;
 	}
@@ -11483,17 +11554,17 @@ static int prdcr_listen_start_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_cfgobj_lock(&pl->obj);
 	rc = ldmsd_cfgobj_access_check(&pl->obj, 0222, &sctxt);
 	if (rc) {
-		ldmsd_cfgobj_unlock(&pl->obj);
 		reqc->errcode = EACCES;
 		reqc->line_off = snprintf(reqc->line_buf, reqc->line_len,
 					"Permission denied");
-		goto send_reply;
+		goto out;
 	}
 
 	pl->obj.perm |= LDMSD_PERM_DSTART;
 	pl->state = LDMSD_PRDCR_LISTEN_STATE_RUNNING;
-	ldmsd_cfgobj_find_put(&pl->obj);
+out:
 	ldmsd_cfgobj_unlock(&pl->obj);
+	ldmsd_cfgobj_find_put(&pl->obj);
 
 send_reply:
 	ldmsd_send_req_response(reqc, reqc->line_buf);
@@ -11541,8 +11612,8 @@ static int prdcr_listen_stop_handler(ldmsd_req_ctxt_t reqc)
 	pl->obj.perm &= ~LDMSD_PERM_DSTART;
 	pl->state = LDMSD_PRDCR_LISTEN_STATE_STOPPED;
 out:
-	ldmsd_cfgobj_find_put(&pl->obj);
 	ldmsd_cfgobj_unlock(&pl->obj);
+	ldmsd_cfgobj_find_put(&pl->obj);
 
 send_reply:
 	ldmsd_send_req_response(reqc, reqc->line_buf);
@@ -11814,7 +11885,8 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 	char *adv_port;
 	char *attr_name;
 	char prdcr_name[NI_MAXHOST + NI_MAXSERV + 1];
-	ldmsd_prdcr_t prdcr;
+	ldmsd_prdcr_t prdcr = NULL;
+	ldmsd_prdcr_t prdcr_found = NULL; /* holds the "find" reference */
 	ldmsd_prdcr_ref_t pl_pref, updtr_pref;
 	struct rbn *rbn;
 	struct ldmsd_sec_ctxt sctxt;
@@ -11852,7 +11924,7 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 	uid = sctxt.crd.uid;
 	gid = sctxt.crd.gid;
 
-	prdcr = ldmsd_prdcr_find(prdcr_name);
+	prdcr = prdcr_found = ldmsd_prdcr_find(prdcr_name);
 	if (prdcr) {
 		ldmsd_prdcr_lock(prdcr);
 		if (prdcr->type == LDMSD_PRDCR_TYPE_ADVERTISED_PASSIVE) {
@@ -11935,7 +12007,8 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 			/* Handle the case when assert() is disabled at compile time. */
 			rbt_del(&pl->prdcr_tree, rbn);
 			pl_pref = (ldmsd_prdcr_ref_t)container_of(rbn, struct ldmsd_prdcr_ref, rbn);
-			free(pl_pref); /* No need to put back prdcr. It has disappeared from the cfgobj_tree */
+			ldmsd_prdcr_put(pl_pref->prdcr, "updtr_prdcr_ref");
+			free(pl_pref);
 		}
 		pl_pref = prdcr_ref_new(prdcr);
 		if (!pl_pref) {
@@ -12011,6 +12084,8 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 		}
 	}
 out:
+	if (prdcr_found)
+		ldmsd_prdcr_put(prdcr_found, "find");
 	free(adv_hostname);
 	free(adv_port);
 	ldms_xprt_put(x, "process_advertisement");
@@ -12093,27 +12168,36 @@ static int advertise_handler(ldmsd_req_ctxt_t reqc)
 						"The attribute 'hostname' is required.");
 		goto send_reply;
 	}
+	/*
+	 * Hold the tree lock only while searching. The "iter" reference
+	 * keeps the matched prdcr_listen alive while the advertisement is
+	 * processed, which takes the PRDCR and UPDTR tree locks.
+	 */
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR_LISTEN);
 	for (pl = (ldmsd_prdcr_listen_t)ldmsd_cfgobj_first(LDMSD_CFGOBJ_PRDCR_LISTEN);
 			pl; pl = (ldmsd_prdcr_listen_t)ldmsd_cfgobj_next(&pl->obj))
 	{
 		if (pl->state != LDMSD_PRDCR_LISTEN_STATE_RUNNING)
 			continue;
-		if (__is_advertiser_matched(pl, &rem_addr, hostname)) {
-			/* The hostname matches the regular expression. */
-			reqc->errcode = __process_advertisement(reqc, pl, &rem_addr);
-			if (reqc->errcode) {
-				if (reqc->errcode == EBUSY) {
-					snprintf(reqc->line_buf, reqc->line_len,
-						"The client already has a running "
-						"producer with the given name.");
-				} else {
-					snprintf(reqc->line_buf, reqc->line_len,
-						"An error '%d' occurred on the peer.", reqc->errcode);
-				}
+		if (__is_advertiser_matched(pl, &rem_addr, hostname))
+			break;
+	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR_LISTEN);
+	if (pl) {
+		/* The hostname matches the regular expression. */
+		reqc->errcode = __process_advertisement(reqc, pl, &rem_addr);
+		if (reqc->errcode) {
+			if (reqc->errcode == EBUSY) {
+				snprintf(reqc->line_buf, reqc->line_len,
+					"The client already has a running "
+					"producer with the given name.");
+			} else {
+				snprintf(reqc->line_buf, reqc->line_len,
+					"An error '%d' occurred on the peer.", reqc->errcode);
 			}
-			ldmsd_cfgobj_put(&pl->obj, "iter"); /* Put back the 'first' or 'next' reference */
-			goto send_reply;
 		}
+		ldmsd_cfgobj_put(&pl->obj, "iter"); /* Put back the 'first' or 'next' reference */
+		goto send_reply;
 	}
 	/*
 	 * The advertisement doesn't match any listening producers
@@ -12155,6 +12239,12 @@ static int advertiser_start_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_prdcr_t prdcr;
 	char *name = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_NAME);
 
+	if (!name) {
+		reqc->errcode = EINVAL;
+		reqc->line_off = snprintf(reqc->line_buf, reqc->line_len,
+				"The attribute 'name' is required.");
+		goto send_reply;
+	}
 	prdcr = ldmsd_prdcr_find(name);
 	if (!prdcr) {
 		prdcr = __prdcr_add_handler(reqc, "advertiser_start", "advertiser");
@@ -12165,8 +12255,8 @@ static int advertiser_start_handler(ldmsd_req_ctxt_t reqc)
 			 */
 			goto send_reply;
 		}
-	} else {
-		ldmsd_prdcr_put(prdcr, "find");
+		/* Hold a "find" reference on the new producer, too. */
+		ldmsd_prdcr_get(prdcr, "find");
 	}
 
 	rc = __prdcr_start_handler(reqc, "advertiser_start", "advertiser");
@@ -12181,9 +12271,11 @@ static int advertiser_start_handler(ldmsd_req_ctxt_t reqc)
 				(unsigned)prdcr->obj.perm);
 		}
 	}
+	ldmsd_prdcr_put(prdcr, "find");
 
 send_reply:
 	ldmsd_send_req_response(reqc, reqc->line_buf);
+	free(name);
 	return rc;
 }
 
