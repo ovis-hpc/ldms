@@ -751,14 +751,23 @@ static void stop_sampler(ldmsd_cfgobj_sampler_t samp)
 	ldmsd_cfgobj_put(&samp->cfg, "start");
 }
 
+/*
+ * The sampler's "start" reference keeps samp alive here: it is not put
+ * until this callback can no longer run (see ldmsd_sampler_stop()).
+ */
 void plugin_sampler_cb(ovis_event_t oev)
 {
 	ldmsd_cfgobj_sampler_t samp = oev->param.ctxt;
-	ldmsd_cfgobj_get(&samp->cfg, "cb");
 	ldmsd_cfgobj_lock(&samp->cfg);
 	assert(samp->cfg.type == LDMSD_CFGOBJ_SAMPLER);
 	assert(samp->api->base.type == LDMSD_PLUGIN_SAMPLER);
 	int rc = 0;
+	/*
+	 * The event may have been dispatched just before the sampler
+	 * was stopped; only sample a running plugin.
+	 */
+	if (samp->state != LDMSD_SAMP_STATE_RUNNING)
+		goto out;
 	if (samp->api->sample)
 		rc = samp->api->sample((ldmsd_plug_handle_t)samp);
 	if (rc) {
@@ -772,8 +781,8 @@ void plugin_sampler_cb(ovis_event_t oev)
 			"the plug-in.\n", samp->cfg.name);
 		stop_sampler(samp);
 	}
+out:
 	ldmsd_cfgobj_unlock(&samp->cfg);
-	ldmsd_cfgobj_put(&samp->cfg, "cb");
 }
 
 int ldmsd_set_register(ldms_set_t set, const char *cfg_name)
@@ -1206,8 +1215,11 @@ int ldmsd_sampler_start(const char *cfg_name, const char *interval, const char *
 		}
 	}
 	samp->state = LDMSD_SAMP_STATE_RUNNING;
+	/*
+	 * Held while plugin_sampler_cb() may run; put in stop_sampler()
+	 * or ldmsd_sampler_stop().
+	 */
 	ldmsd_sampler_get(samp, "start");
-	/* this ref will be put down in ldmsd_stop_sampler() */
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&samp->cfg.ref, samp->cfg.name, stderr);
 #endif
@@ -1319,6 +1331,57 @@ put:
 	return rc;
 }
 
+struct sampler_start_put {
+	ldmsd_cfgobj_sampler_t samp;
+	struct ovis_event_s oev;
+};
+
+static void sampler_start_put_cb(ovis_event_t ev)
+{
+	struct sampler_start_put *sp = ev->param.ctxt;
+	ldmsd_sampler_put(sp->samp, "start");
+	free(sp);
+}
+
+/*
+ * ovis_scheduler_event_del() does not wait for a callback that the
+ * scheduler has already dispatched, so plugin_sampler_cb() may still be
+ * about to run on the shared scheduler 'os'. A scheduler runs its
+ * callbacks one at a time, so put the "start" reference from an
+ * immediate event on the same scheduler; it runs after any such
+ * callback has returned.
+ *
+ * If the event cannot be scheduled the reference is leaked rather than
+ * risk freeing the sampler under a running callback.
+ */
+static void sampler_start_put_deferred(ldmsd_cfgobj_sampler_t samp,
+				       ovis_scheduler_t os)
+{
+	struct sampler_start_put *sp;
+	int rc;
+
+	sp = calloc(1, sizeof(*sp));
+	if (!sp) {
+		rc = ENOMEM;
+		goto err;
+	}
+	sp->samp = samp;
+	OVIS_EVENT_INIT(&sp->oev);
+	sp->oev.param.type = OVIS_EVENT_ONESHOT;
+	sp->oev.param.ctxt = sp;
+	sp->oev.param.cb_fn = sampler_start_put_cb;
+	rc = ovis_scheduler_event_add(os, &sp->oev);
+	if (rc) {
+		free(sp);
+		goto err;
+	}
+	return;
+err:
+	ovis_log(sampler_log, OVIS_LERROR,
+		 "'%s': error %d releasing the sampler; it will not be "
+		 "freed.\n", samp->cfg.name, rc);
+}
+
 /*
  * Stop the sampler
  */
@@ -1339,13 +1402,15 @@ int ldmsd_sampler_stop(const char *cfg_name)
 	if (samp->os) {
 		ovis_scheduler_event_del(samp->os, &samp->oev);
 		if (samp->use_xthread) {
+			/* The joined thread cannot be running a callback */
 			ldmsd_sampler_xthread_delete(samp);
+			ldmsd_sampler_put(samp, "start");
 		} else {
+			sampler_start_put_deferred(samp, samp->os);
 			samp->os = NULL;
 			release_ovis_scheduler(samp->thread_id);
 			samp->thread_id = -1;
 		}
-		ldmsd_sampler_put(samp, "start");
 	}
 	samp->state = LDMSD_SAMP_STATE_CONFIGURED;
 #ifdef _CFG_REF_DUMP_
