@@ -1300,15 +1300,25 @@ int ldmsd_oneshot_sample(const char *cfg_name, const char *ts,
 
 	ldmsd_sampler_lock(samp);
 	ossample->samp = samp;
-	if (samp->thread_id < 0) {
+	if (samp->state != LDMSD_SAMP_STATE_RUNNING) {
 		snprintf(errstr, errlen,
 			"Sampler '%s' not started yet.",
 			cfg_name);
 		rc = EPERM;
 		goto err;
 	}
-	ossample->thread_id = samp->thread_id;
-	ossample->os = get_ovis_scheduler(samp->thread_id);
+	/*
+	 * An exclusive-thread sampler has no shared scheduler, and its own
+	 * scheduler is terminated by "stop" without dispatching pending
+	 * events, which would leak this event and its "oneshot" reference.
+	 * Use a shared scheduler instead; oneshot_sample_cb() takes the
+	 * sampler lock, so it does not overlap the periodic sample.
+	 */
+	if (samp->use_xthread)
+		ossample->thread_id = find_least_busy_thread();
+	else
+		ossample->thread_id = samp->thread_id;
+	ossample->os = get_ovis_scheduler(ossample->thread_id);
 	OVIS_EVENT_INIT(&ossample->oev);
 	ossample->oev.param.type = OVIS_EVENT_TIMEOUT;
 	ossample->oev.param.ctxt = ossample;
