@@ -520,20 +520,22 @@ struct ldmsd_worker_thrstat_result *ldmsd_xthrstat_get(uint64_t interval_s)
 	count = 0;
 	clock_gettime(CLOCK_REALTIME, &now);
 
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_SAMPLER);
 	for (samp = ldmsd_sampler_first(); samp; samp = ldmsd_sampler_next(samp)) {
 		if (!samp->os || !samp->use_xthread)
 			continue;
 		se = calloc(1, sizeof(*se));
 		if (!se)
-			goto err1;
+			goto err0;
 		se->stat = ovis_scheduler_thrstats_get(samp->os, &now, interval_s);
 		if (!se->stat) {
 			free(se);
-			goto err1;
+			goto err0;
 		}
 		LIST_INSERT_HEAD(&lh, se, entry);
 		count++;
 	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
 	if (!count) {
 		errno = ENOENT;
 		return NULL;
@@ -549,6 +551,9 @@ struct ldmsd_worker_thrstat_result *ldmsd_xthrstat_get(uint64_t interval_s)
 	}
 	assert(ret->count == count);
 	return ret;
+ err0:
+	ldmsd_sampler_put(samp, "iter");
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
  err1:
 	while ((se = LIST_FIRST(&lh))) {
 		LIST_REMOVE(se, entry);
@@ -570,11 +575,13 @@ void ldmsd_worker_thrstats_reset(struct timespec *now)
 void ldmsd_xthrstat_reset(struct timespec *now)
 {
 	ldmsd_cfgobj_sampler_t samp;
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_SAMPLER);
 	for (samp = ldmsd_sampler_first(); samp; samp = ldmsd_sampler_next(samp)) {
 		if (!samp->os || !samp->use_xthread)
 			continue;
 		ovis_scheduler_thrstats_reset(samp->os, now);
 	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
 }
 
 void kpublish(int map_fd, int set_no, int set_size, char *set_name)
@@ -1152,6 +1159,7 @@ out:
 struct oneshot {
 	ldmsd_cfgobj_sampler_t samp;
 	ovis_scheduler_t os;
+	int thread_id; /* scheduler index returned by get_ovis_scheduler() */
 	struct ovis_event_s oev;
 };
 
@@ -1161,9 +1169,14 @@ void oneshot_sample_cb(ovis_event_t ev)
 	ldmsd_cfgobj_sampler_t samp = os->samp;
 	ovis_scheduler_event_del(os->os, ev);
 	ldmsd_sampler_lock(samp);
-	if (samp->api->sample)
+	/*
+	 * The "oneshot" reference keeps the sampler (and so the plugin
+	 * library) alive, but the plugin may have been stopped or be
+	 * terminating; only sample a running plugin.
+	 */
+	if (samp->state == LDMSD_SAMP_STATE_RUNNING && samp->api->sample)
 		samp->api->sample((ldmsd_plug_handle_t)samp);
-	release_ovis_scheduler(samp->thread_id);
+	release_ovis_scheduler(os->thread_id);
 	free(os);
 	ldmsd_sampler_unlock(samp);
 	ldmsd_sampler_put(samp, "oneshot");
@@ -1218,6 +1231,7 @@ int ldmsd_oneshot_sample(const char *cfg_name, const char *ts,
 		rc = EPERM;
 		goto err;
 	}
+	ossample->thread_id = samp->thread_id;
 	ossample->os = get_ovis_scheduler(samp->thread_id);
 	OVIS_EVENT_INIT(&ossample->oev);
 	ossample->oev.param.type = OVIS_EVENT_TIMEOUT;
@@ -1225,9 +1239,14 @@ int ldmsd_oneshot_sample(const char *cfg_name, const char *ts,
 	ossample->oev.param.cb_fn = oneshot_sample_cb;
 	ossample->oev.param.timeout = tv;
 
+	/* put down in oneshot_sample_cb() */
+	ldmsd_sampler_get(samp, "oneshot");
 	rc = ovis_scheduler_event_add(ossample->os, &ossample->oev);
-	if (rc)
+	if (rc) {
+		ldmsd_sampler_put(samp, "oneshot");
+		release_ovis_scheduler(ossample->thread_id);
 		goto err;
+	}
 	goto out;
 err:
 	free(ossample);
@@ -1587,8 +1606,10 @@ static int __create_default_auth()
 	int rc = 0;
 
 	auth_dom = ldmsd_auth_find(DEFAULT_AUTH);
-	if (auth_dom)
+	if (auth_dom) {
+		ldmsd_cfgobj_put(&auth_dom->obj, "find");
 		return 0;
+	}
 
 	auth_dom = ldmsd_auth_new_with_auth(DEFAULT_AUTH, auth_name, auth_opt,
 					geteuid(), getegid(), 0600);
