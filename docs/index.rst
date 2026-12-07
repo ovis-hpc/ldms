@@ -23,6 +23,7 @@ LDMS is a lightweight framework for collecting, aggregating, and transporting sy
    :caption: Introduction To LDMS
 
    intro/quick-start
+   rst_man/man/ldms_architecture_overview
 
 .. toctree::
    :maxdepth: 3
