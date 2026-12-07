@@ -6367,7 +6367,8 @@ int __daemon_status_json_obj(ldmsd_req_ctxt_t reqc)
 	char *json_s;
 	size_t json_sz;
 
-	rc = linebuf_printf(reqc, "{\"state\":\"ready\"");
+	char *workflow_id = ldmsd_workflow_id_get();
+	rc = linebuf_printf(reqc, "{\"state\":\"ready\", \"workflow_id\":\"%s\"", workflow_id);
 	if (rc)
 		return rc;
 	thread_stats = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_STRING);
