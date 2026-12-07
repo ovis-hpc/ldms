@@ -1617,6 +1617,7 @@ void ldmsd_recv_msg(ldms_t x, char *data, size_t data_len);
 
 /* Get the name of this ldmsd */
 const char *ldmsd_myname_get();
+char *ldmsd_workflow_id_get();
 
 /**
  * \brief Set the name of this ldmsd.
