@@ -16,6 +16,7 @@ ldms_msg.man \
 ldms_msg_chan.man
 
 dist_man7_MANS= \
+ldms_architecture_overview.man \
 ldmsd_qgroup.man \
 ldms_quickstart.man \
 ldms-reverse-conf.man \
@@ -37,6 +38,7 @@ ldmsd-exits.man: $(srcdir)/../src/ldmsd/ldmsd.c $(srcdir)/../src/ldmsd/ldmsd_con
 
 CLEANFILES=$(dist_man1_MANS) $(dist_man7_MANS) $(dist_man8_MANS)
 
+EXTRA_DIST+=ldms_architecture_overview.rst
 EXTRA_DIST+=ldms_lsdate.rst
 EXTRA_DIST+=ldms_authentication.rst
 EXTRA_DIST+=ldms_build_install.rst
