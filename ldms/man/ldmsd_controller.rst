@@ -102,6 +102,34 @@ List the usage of the loaded plugins
 
 **usage**
 
+List the loaded plugin instances
+--------------------------------
+
+**plugn_status**
+
+   - This command has no attributes. -
+
+   It lists all loaded sampler and store plugin instances with the
+   following information:
+
+   **Config Name**
+      |
+      | The name of the plugin instance, i.e., the **name** given to the
+        **load** command
+
+   **Plugin Name**
+      |
+      | The name of the plugin that the instance was loaded from
+
+   **Type**
+      |
+      | **sampler** or **store**, followed by **[M]** if the plugin
+        supports multiple instances, or **[S]** if it does not
+
+   **libpath**
+      |
+      | The path of the plugin library file
+
 unload a plugin
 ---------------
 
