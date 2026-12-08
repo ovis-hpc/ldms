@@ -2049,13 +2049,15 @@ class Communicator(object):
         Get the status of plugin instances loaded by this LDMSD
 
         Deprecated Parameters:
-        [name] - Deprecated keyword parameter currently kept for backwards compatability.
-                 Will be removed in a future release.
+        [name] - Deprecated keyword parameter currently kept for backwards compatibility.
+                 ldmsd ignores it. Will be removed in a future release.
 
         Returns:
         A tuple of status, data
         - status is an errno from the errno module
-        - data is the status of all plugins or an error message if status !=0 or None
+        - if status is 0, data is a JSON string holding a list of dictionaries,
+          one per plugin instance, with the keys 'name', 'plugin', 'type', and
+          'libpath'. Otherwise, data is an error message or None
         """
         if name:
             attr_list = [ LDMSD_Req_Attr(attr_id=LDMSD_Req_Attr.NAME, value=name) ]

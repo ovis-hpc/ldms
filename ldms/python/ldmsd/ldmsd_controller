@@ -1956,6 +1956,16 @@ class LdmsdCmdParser(Cmd.Cmd):
         return self.__complete_attr_list('store_time_stats', text)
 
     def do_plugn_status(self, arg, all_stats = False):
+        """
+        List all loaded sampler and store plugin instances.
+
+        The output columns are:
+        Config Name   The name of the plugin instance (the name= given to load)
+        Plugin Name   The name of the plugin the instance was loaded from
+        Type          sampler or store, followed by [M] if the plugin supports
+                      multiple instances, or [S] if it does not
+        libpath       The path of the plugin library file
+        """
         arg = self.handle_args('plugn_status', arg)
         if not arg:
             return

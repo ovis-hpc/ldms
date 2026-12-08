@@ -620,14 +620,16 @@ Stop a plugin.
 plugn_status(name)
 ^^^^^^^^^^^^^^^^^^
 
-Get plugin status.
+Get the status of all loaded plugin instances.
 
 :Parameters:
     **name** (str)
-        Plugin name.
+        Deprecated. ldmsd ignores it.
 
 :Returns:
-    Tuple ``(status, status_data)``.
+    Tuple ``(status, data)``. On success, ``data`` is a JSON string holding a
+    list of dictionaries with the keys ``name``, ``plugin``, ``type``, and
+    ``libpath``.
 
 plugn_sets(name)
 ^^^^^^^^^^^^^^^^
