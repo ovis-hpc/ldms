@@ -99,7 +99,7 @@
 
 #define LDMSD_SETFILE "/proc/sys/kldms/set_list"
 
-const char *short_opts = "B:l:s:x:P:m:Fkr:v:Vc:u:a:A:n:L:C:y:";
+const char *short_opts = "B:l:s:x:P:m:Fkr:v:Vc:u:a:A:n:L:C:y:W:";
 
 struct option long_opts[] = {
 	{ "default_auth_args",     required_argument, 0,  'A' },
@@ -138,6 +138,7 @@ char myname[512]; /* name to identify ldmsd */
 		  /* DEFAULT: myhostname:port */
 char myhostname[80];
 char ldmstype[20];
+char *workflow_id = NULL;
 int cfg_cntr = 0;
 pthread_t event_thread = (pthread_t)-1;
 char *logfile;
@@ -223,6 +224,11 @@ void ldmsd_inc_cfg_cntr()
 int ldmsd_cfg_cntr_get()
 {
 	return cfg_cntr;
+}
+
+char *ldmsd_workflow_id_get()
+{
+	return workflow_id;
 }
 
 const char *ldmsd_myname_get()
@@ -389,6 +395,7 @@ void usage(char *argv[])
 	printf("    -c PATH                                       The path to configuration file (optional, default: <none>).\n");
 	printf("    -y PATH                                       Path to YAML configuration file (optional, default: <none>).\n");
 	printf("    -V                                            Print LDMS version and exit.\n");
+	printf("    -W WORKFLOW_ID				  Define the workflow_id for this ldmsd.\n");
 	cleanup(1, "usage provided");
 }
 
@@ -1845,6 +1852,9 @@ int ldmsd_process_cmd_line_arg(char opt, char *value)
 				return EINVAL;
 			}
 		}
+		break;
+	case 'W':
+		workflow_id = value;
 		break;
 	case 'c':
 		/*

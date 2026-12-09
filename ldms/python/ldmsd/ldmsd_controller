@@ -1129,7 +1129,8 @@ class LdmsdCmdParser(Cmd.Cmd):
             print(f"Error {rc}: {msg}")
             return
         msg = fmt_status(msg)
-        print(f"Deamon State: {msg['state']}\n")
+        print(f"Deamon State: {msg['state']}\n"\
+              f"workflow_id: {msg['workflow_id']}")
 
     def complete_daemon_status(self, text, line, begidx, endidx):
         return self.__complete_attr_list('daemon_status', text)
