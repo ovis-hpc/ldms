@@ -28,6 +28,7 @@ ldms_barrier_SOURCES = ldms_barrier.c
 ldms_barrier_LDADD = -lm
 
 dist_man8_MANS += ldms_barrier.man ldms_cpu_grind.man
+EXTRA_DIST += ldms_barrier.rst ldms_cpu_grind.rst
 
 DISTCLEANFILES = $(gen_scripts) $(sgen_scripts)
 
