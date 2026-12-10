@@ -56,6 +56,7 @@ EXTRA_DIST+=ldmsd_stream_ldms_msg_conversion_guide.rst
 EXTRA_DIST+=ldmsd_sampler_plugin_developer_document.rst
 EXTRA_DIST+=ldmsd_communicator.rst
 EXTRA_DIST+=ldmsd_config_files.rst
+EXTRA_DIST+=ldmsd_config_threading.rst
 EXTRA_DIST+=ldmsd_event_based_storage.rst
 EXTRA_DIST+=ldmsd_storage_plugin_developer_document.rst
 EXTRA_DIST+=ldms_xprt_threading_model.rst
