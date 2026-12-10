@@ -65,7 +65,6 @@ struct ovis_event_heap {
 };
 
 struct ovis_scheduler_s {
-	const char *name;
 	int evcount;
 	int refcount;
 	int efd; /* epoll fd */
