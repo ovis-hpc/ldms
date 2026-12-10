@@ -17,3 +17,5 @@ pkglib_LTLIBRARIES += libcurated_metrics.la
 endif
 
 CLEANFILES = $(dist_man7_MANS)
+
+EXTRA_DIST = ldms-sampler_curated_metrics.rst
