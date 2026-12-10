@@ -300,7 +300,11 @@ ovis_scheduler_t ovis_scheduler_new()
 	if (rc != 0)
 		goto err;
 
-	ovis_thrstats_init(&m->stats, "ovis_scheduler");
+	rc = ovis_thrstats_init(&m->stats, "ovis_scheduler");
+	if (rc) {
+		errno = rc;
+		goto err;
+	}
 
 	goto out;
 
@@ -326,6 +330,13 @@ void ovis_scheduler_destroy(ovis_scheduler_t m)
 
 	if (m->heap)
 		ovis_event_heap_free(m->heap);
+
+	if (m->stats.bucket_cnt) {
+		/*
+		 * ovis_thrstats has been initialized.
+		 */
+		ovis_thrstats_cleanup(&m->stats);
+	}
 
 	pthread_mutex_destroy(&m->mutex);
 	free(m);
@@ -714,7 +725,8 @@ loop:
 	pthread_mutex_lock(&m->mutex);
 	if (!m->evcount && return_on_empty) {
 		pthread_mutex_unlock(&m->mutex);
-		return ENOENT;
+		rc = ENOENT;
+		goto out;
 	}
 	pthread_mutex_unlock(&m->mutex);
 
@@ -724,7 +736,8 @@ loop:
 	if (cnt < 0) {
 		if (errno == EINTR)
 			goto loop;
-		return errno;
+		rc = errno;
+		goto out;
 	}
 	if (cnt == 0)
 		goto loop;
@@ -845,15 +858,7 @@ void ovis_scheduler_thrstats_reset(ovis_scheduler_t sch, struct timespec *now)
 
 int ovis_scheduler_name_set(ovis_scheduler_t s, const char *name)
 {
-	if (!name)
-		return 0;
-	if (s->name)
-		free((char*)s->name);
-	s->name = strdup(name);
-	if (!s->name)
-		return ENOMEM;
-	ovis_thrstats_name_set(&s->stats, name);
-	return 0;
+	return ovis_thrstats_name_set(&s->stats, name);
 }
 
 const char *ovis_scheduler_name_get(ovis_scheduler_t s)
