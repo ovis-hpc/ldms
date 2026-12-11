@@ -915,11 +915,12 @@ static ldmsd_req_ctxt_t find_req_ctxt(struct req_ctxt_key *key)
 /* The caller must hold the msg_tree lock. */
 void __free_req_ctxt(ldmsd_req_ctxt_t reqc)
 {
-	rbt_del(&msg_tree, &reqc->rbn);
+	if (reqc->in_tree)
+		rbt_del(&msg_tree, &reqc->rbn);
 	free(reqc->line_buf);
 	ldmsd_msg_buf_free(reqc->_req_buf);
 	ldmsd_msg_buf_free(reqc->rep_buf);
-	if (reqc->xprt->cleanup_fn)
+	if (reqc->xprt && reqc->xprt->cleanup_fn)
 		reqc->xprt->cleanup_fn(reqc->xprt);
 	else
 		free(reqc->xprt);
@@ -971,6 +972,7 @@ ldmsd_req_ctxt_t alloc_req_ctxt(struct req_ctxt_key *key, size_t max_msg_len)
 	reqc->key = *key;
 	rbn_init(&reqc->rbn, &reqc->key);
 	rbt_ins(&msg_tree, &reqc->rbn);
+	reqc->in_tree = 1;
 	return reqc;
  err:
 	__free_req_ctxt(reqc);
@@ -1033,7 +1035,7 @@ ldmsd_req_cmd_t alloc_req_cmd_ctxt(ldms_t ldms,
 err1:
 	free(rcmd);
 err0:
-	free(xprt);
+	free_cfg_xprt_ldms(xprt);
 	return NULL;
 }
 
@@ -1069,6 +1071,12 @@ void ldmsd_req_cmd_free(ldmsd_req_cmd_t rcmd)
 	req_ctxt_tree_lock();
 	free_req_cmd_ctxt(rcmd);
 	req_ctxt_tree_unlock();
+}
+
+void ldmsd_req_cmd_cancel_fn_set(ldmsd_req_cmd_t rcmd,
+				 ldmsd_req_cancel_fn cancel_handler)
+{
+	rcmd->cancel_handler = cancel_handler;
 }
 
 static int string2attr_list(char *str, struct attr_value_list **__av_list,
@@ -1491,6 +1499,15 @@ int ldmsd_process_config_request(ldmsd_cfg_xprt_t xprt, ldmsd_req_hdr_t request,
 			goto oom;
 		}
 		memcpy(reqc->xprt, xprt, sizeof(*xprt));
+		if (LDMSD_CFG_TYPE_LDMS == xprt->type) {
+			/*
+			 * A reply may be sent after the transport is terminated,
+			 * e.g. by a command forwarded for this request, so hold
+			 * a reference until reqc is freed.
+			 */
+			ldms_xprt_get(xprt->ldms.ldms, "cfg_xprt");
+			reqc->xprt->cleanup_fn = free_cfg_xprt_ldms;
+		}
 	} else {
 		reqc = find_req_ctxt(&key);
 		if (!reqc) {
@@ -1517,6 +1534,9 @@ int ldmsd_process_config_request(ldmsd_cfg_xprt_t xprt, ldmsd_req_hdr_t request,
 	 * in case _req_buf->buf was re-alloc'ed.
 	 */
 	reqc->req_buf = reqc->_req_buf->buf;
+	if (ntohl(request->flags) & LDMSD_REQ_EOM_F)
+		/* From here on we put our reference ourselves (put_reqc). */
+		reqc->eom_rcvd = 1;
 	req_ctxt_tree_unlock();
 
 	if (0 == (ntohl(request->flags) & LDMSD_REQ_EOM_F))
@@ -1528,8 +1548,9 @@ int ldmsd_process_config_request(ldmsd_cfg_xprt_t xprt, ldmsd_req_hdr_t request,
 	if (!rc) {
 		char *errstr = "LDMSD received a bad request.";
 		ovis_log(config_log, OVIS_LERROR, "%s\n", errstr);
+		rc = EINVAL;
 		ldmsd_send_error_reply(xprt, key.msg_no, rc, errstr, strlen(errstr)+1);
-		goto err_out;
+		goto put_reqc;
 	}
 
 	/* Convert the request byte order from network to host */
@@ -1562,8 +1583,11 @@ int ldmsd_process_config_request(ldmsd_cfg_xprt_t xprt, ldmsd_req_hdr_t request,
 	}
 
 put_reqc:
-	if (xprt != reqc->xprt)
+	if (xprt != reqc->xprt) {
+		ldmsd_cfg_cleanup_fn_t cleanup_fn = xprt->cleanup_fn;
 		memcpy(xprt, reqc->xprt, sizeof(*xprt));
+		xprt->cleanup_fn = cleanup_fn;
+	}
 
 	req_ctxt_tree_lock();
 	req_ctxt_ref_put(reqc);
@@ -1633,25 +1657,36 @@ int ldmsd_process_config_response(ldmsd_cfg_xprt_t xprt, ldmsd_req_hdr_t respons
 	 */
 	reqc->req_buf = reqc->_req_buf->buf;
 
-	req_ctxt_tree_unlock();
-
-	if (0 == (ntohl(response->flags) & LDMSD_REQ_EOM_F))
+	if (0 == (ntohl(response->flags) & LDMSD_REQ_EOM_F)) {
 		/* Not the end of the message */
+		req_ctxt_tree_unlock();
 		goto out;
+	}
+	/*
+	 * The whole response is here. Take the command out of the tree so
+	 * that ldmsd_xprt_term() does not also cancel and free it.
+	 */
+	rbt_del(&msg_tree, &reqc->rbn);
+	reqc->in_tree = 0;
+	req_ctxt_tree_unlock();
+	rcmd = (ldmsd_req_cmd_t)reqc->ctxt;
 
 	/* Validate the request */
 	rc = validate_ldmsd_req((ldmsd_req_hdr_t)reqc->req_buf);
 	if (!rc) {
 		char *errstr = "LDMSD received a bad response.";
 		ovis_log(config_log, OVIS_LERROR, "%s\n", errstr);
-		goto err_out;
+		rc = EBADMSG;
+		if (rcmd->cancel_handler)
+			rcmd->cancel_handler(rcmd, rc);
+		goto free_rcmd;
 	}
 
 	/* Convert the request byte order from network to host */
 	ldmsd_ntoh_req_msg((ldmsd_req_hdr_t)reqc->req_buf);
-	rcmd = (ldmsd_req_cmd_t)reqc->ctxt;
 	rc = ldmsd_handle_response(rcmd);
 
+ free_rcmd:
 	req_ctxt_tree_lock();
 	free_req_cmd_ctxt(rcmd);
 	req_ctxt_tree_unlock();
@@ -1755,6 +1790,10 @@ static int example_handler(ldmsd_req_ctxt_t reqc)
 	return rc;
 }
 
+/*
+ * Create a producer from the request attributes. On success, the returned
+ * producer holds a "create" reference that the caller must put.
+ */
 ldmsd_prdcr_t __prdcr_add_handler(ldmsd_req_ctxt_t reqc, char *verb, char *obj_name)
 {
 	ldmsd_prdcr_t prdcr = NULL;
@@ -1967,6 +2006,11 @@ static int prdcr_add_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_prdcr_t prdcr;
 	prdcr = __prdcr_add_handler(reqc, "prdcr_add", "producer");
 	if (prdcr) {
+		/*
+		 * The producer is published, so a concurrent start may change
+		 * obj.perm (LDMSD_PERM_DSTART); read it under the lock.
+		 */
+		ldmsd_prdcr_lock(prdcr);
 		__dlog(DLOG_CFGOK, "prdcr_add name=%s xprt=%s host=%s port=%u type=%s "
 			"reconnect=%ld auth=%s uid=%d gid=%d perm=%o\n",
 			prdcr->obj.name, prdcr->xprt_name, prdcr->host_name,
@@ -1974,6 +2018,8 @@ static int prdcr_add_handler(ldmsd_req_ctxt_t reqc)
 			prdcr->conn_intrvl_us, prdcr->conn_auth_dom_name,
 			(int)prdcr->obj.uid, (int)prdcr->obj.gid,
 			(unsigned)prdcr->obj.perm);
+		ldmsd_prdcr_unlock(prdcr);
+		ldmsd_prdcr_put(prdcr, "create");
 	}
 
 	ldmsd_send_req_response(reqc, reqc->line_buf);
@@ -2350,24 +2396,77 @@ send_reply:
 	return 0;
 }
 
+/*
+ * A prdcr_stream_status request, forwarded to each matching connected
+ * producer. The handler and each forwarded request hold a count in
+ * `pending`; whoever drops the last one sends the merged reply and frees
+ * the context.
+ */
 struct pstream_status_regex_ctxt {
-	json_doc_t stream_doc;
-	// json_entity_t stream_dict;
-	struct ldmsd_str_list prdcr_list;
-	pthread_mutex_t lock;
+	json_doc_t stream_doc;	/* root dict: stream -> producer -> stats */
+	pthread_mutex_t lock;	/* protects stream_doc and pending */
+	int pending;
+	int sent;		/* requests forwarded; used only by the handler */
 };
 
 struct prdcr_stream_status_ctxt {
-	struct ldmsd_str_ent *pname;
+	char *pname;
 	struct pstream_status_regex_ctxt *base;
 };
 
+static void __pstream_status_free(struct pstream_status_regex_ctxt *base)
+{
+	json_doc_free(base->stream_doc);
+	pthread_mutex_destroy(&base->lock);
+	free(base);
+}
+
+static void __pstream_status_reply(struct pstream_status_regex_ctxt *base,
+				   ldmsd_req_ctxt_t reqc)
+{
+	jbuf_t jb;
+	struct ldmsd_req_attr_s _a;
+	uint32_t discrim = 0;
+
+	jb = json_doc_dump(base->stream_doc);
+	if (!jb) {
+		reqc->errcode = ENOMEM;
+		ldmsd_send_req_response(reqc, "Memory allocation failure.");
+		return;
+	}
+	_a.discrim = 1;
+	_a.attr_id = LDMSD_ATTR_JSON;
+	_a.attr_len = jb->cursor + 1;
+	ldmsd_hton_req_attr(&_a);
+	ldmsd_append_reply(reqc, (char*)&_a, sizeof(_a), LDMSD_REQ_SOM_F);
+	ldmsd_append_reply(reqc, jb->buf, jb->cursor+1, 0);
+	ldmsd_append_reply(reqc, (char*)&(discrim),
+				sizeof(discrim), LDMSD_REQ_EOM_F);
+	jbuf_free(jb);
+}
+
+/* Drop a pending count; the last one replies to \p reqc and frees \p base. */
+static void __pstream_status_put(struct pstream_status_regex_ctxt *base,
+				 ldmsd_req_ctxt_t reqc)
+{
+	int last;
+	pthread_mutex_lock(&base->lock);
+	last = (0 == --base->pending);
+	pthread_mutex_unlock(&base->lock);
+	if (!last)
+		return;
+	__pstream_status_reply(base, reqc);
+	__pstream_status_free(base);
+}
+
+/* Merge one producer's stream_status response into base->stream_doc. */
 static int __process_stream_status(struct prdcr_stream_status_ctxt *ctxt, char *data, size_t data_len)
 {
 	int rc = 0;
 	json_doc_t doc;
-	json_entity_t d, a, s, ss, p;
+	json_entity_t d, a, s, ss, p, root;
 	char *stream_name;
+	struct pstream_status_regex_ctxt *base = ctxt->base;
 
 	rc = json_parse_buffer(data, data_len, &doc);
 	if (rc) {
@@ -2376,32 +2475,52 @@ static int __process_stream_status(struct prdcr_stream_status_ctxt *ctxt, char *
 	}
 
 	d = json_doc_root(doc);
+	if (!d || json_entity_type(d) != JSON_DICT_VALUE) {
+		rc = EINVAL;
+		goto free_json;
+	}
+	/*
+	 * Everything added to the reply must be allocated in stream_doc,
+	 * not in the response doc, which is freed below. A json_doc is not
+	 * thread-safe, and responses arrive on different threads, so hold
+	 * the lock for the whole merge.
+	 */
+	pthread_mutex_lock(&base->lock);
+	root = json_doc_root(base->stream_doc);
 	for (a = json_attr_first(d); a; a = json_attr_next(a)) {
 		stream_name = (char *)json_attr_name(a);
 		s = json_attr_value(a);
-		pthread_mutex_lock(&ctxt->base->lock);
-		ss = json_value_find(json_doc_root(ctxt->base->stream_doc), stream_name);
+		if (json_entity_type(s) != JSON_DICT_VALUE)
+			continue;
+		ss = json_value_find(root, stream_name);
 		if (!ss) {
-			ss = json_dict_new(doc);
-			json_attr_add(json_doc_root(ctxt->base->stream_doc),
-				      stream_name, ss);
+			ss = json_dict_new(base->stream_doc);
+			if (!ss) {
+				rc = ENOMEM;
+				break;
+			}
+			rc = json_attr_add(root, stream_name, ss);
+			if (rc)
+				break;
 		}
-		pthread_mutex_unlock(&ctxt->base->lock);
-		if (json_value_find(ss, ctxt->pname->str)) {
+		if (json_value_find(ss, ctxt->pname)) {
 			ovis_log(config_log, OVIS_LINFO,
 				 "Duplication prdcr_stream_status responses from " \
 				 "producer '%s'. Only the first response was processed.\n",
-				 ctxt->pname->str);
+				 ctxt->pname);
 			continue;
 		}
 		json_attr_rem(s, "publishers"); /* We need to know only the overall statistic on sampler. */
-		p = json_entity_copy(doc, s);
+		p = json_entity_copy(base->stream_doc, s);
 		if (!p) {
 			rc = ENOMEM;
-			goto free_json;
+			break;
 		}
-		json_attr_add(ss, ctxt->pname->str, p);
+		rc = json_attr_add(ss, ctxt->pname, p);
+		if (rc)
+			break;
 	}
+	pthread_mutex_unlock(&base->lock);
 free_json:
 	json_doc_free(doc);
 	return rc;
@@ -2415,53 +2534,41 @@ static int __on_stream_status_resp(ldmsd_req_cmd_t rcmd)
 
 	ldmsd_req_hdr_t resp = (ldmsd_req_hdr_t)(rcmd->reqc->req_buf);
 	ldmsd_req_attr_t attr = ldmsd_first_attr(resp);
-	if (attr->attr_id != LDMSD_ATTR_JSON) {
+	if (!attr->discrim || attr->attr_id != LDMSD_ATTR_JSON) {
+		/* e.g. the producer has the stream service disabled */
 		ovis_log(config_log, OVIS_LINFO, "Invalid stream_status response from producer '%s': " \
 				      "attribute field must be JSON. Failed to parse.\n",
-				                                      ctxt->pname->str);
-		goto remove_ctxt;
+				                                      ctxt->pname);
+	} else {
+		rc = __process_stream_status(ctxt, (char*)attr->attr_value, attr->attr_len);
 	}
-	rc = __process_stream_status(ctxt, (char*)attr->attr_value, attr->attr_len);
-remove_ctxt:
-	pthread_mutex_lock(&base->lock);
-	TAILQ_REMOVE(&base->prdcr_list, ctxt->pname, entry);
-	free(ctxt->pname->str);
 	free(ctxt->pname);
 	free(ctxt);
-
-	if (!TAILQ_EMPTY(&base->prdcr_list)) {
-		pthread_mutex_unlock(&base->lock);
-		goto out;
-	}
-	pthread_mutex_unlock(&base->lock);
-
-	/*
-	 * We have received all responses.
-	 * Send the response back to the client
-	 */
-	jbuf_t jb;
-	struct ldmsd_req_attr_s _a;
-	jb = json_doc_dump(base->stream_doc);
-
-	_a.discrim = 1;
-	_a.attr_id = LDMSD_ATTR_JSON;
-	_a.attr_len = jb->cursor + 1;
-	ldmsd_hton_req_attr(&_a);
-	ldmsd_append_reply(rcmd->org_reqc, (char*)&_a, sizeof(_a), LDMSD_REQ_SOM_F);
-	ldmsd_append_reply(rcmd->org_reqc, jb->buf, jb->cursor+1, 0);
-	uint32_t discrim = 0;
-	ldmsd_append_reply(rcmd->org_reqc, (char*)&(discrim),
-				sizeof(discrim), LDMSD_REQ_EOM_F);
-	json_doc_free(base->stream_doc);
-	pthread_mutex_destroy(&base->lock);
-	free(base);
-out:
+	/* rcmd holds a reference on the original request until we return. */
+	__pstream_status_put(base, rcmd->org_reqc);
 	return rc;
 }
 
+/* The producer disconnected before it responded. */
+static void __on_stream_status_cancel(ldmsd_req_cmd_t rcmd, int reason)
+{
+	struct prdcr_stream_status_ctxt *ctxt = rcmd->ctxt;
+	struct pstream_status_regex_ctxt *base = ctxt->base;
+
+	ovis_log(config_log, OVIS_LINFO, "prdcr_stream_status: no response "
+		 "from producer '%s': %s\n", ctxt->pname, STRERROR(reason));
+	free(ctxt->pname);
+	free(ctxt);
+	/* rcmd holds a reference on the original request until it is freed. */
+	__pstream_status_put(base, rcmd->org_reqc);
+}
+
+/*
+ * Forward the request to \p prdcr. Returns 0 if it was sent, in which case
+ * the response or cancel callback drops the pending count taken here.
+ */
 static int __prdcr_stream_status(ldmsd_prdcr_t prdcr, ldmsd_req_ctxt_t oreqc,
-				struct pstream_status_regex_ctxt *base,
-				struct ldmsd_str_ent *pname)
+				struct pstream_status_regex_ctxt *base)
 {
 	int rc;
 	ldmsd_req_cmd_t rcmd = NULL;
@@ -2470,32 +2577,50 @@ static int __prdcr_stream_status(ldmsd_prdcr_t prdcr, ldmsd_req_ctxt_t oreqc,
 	ctxt = malloc(sizeof(*ctxt));
 	if (!ctxt)
 		return ENOMEM;
-	ctxt->pname = pname;
+	ctxt->pname = strdup(prdcr->obj.name);
+	if (!ctxt->pname) {
+		free(ctxt);
+		return ENOMEM;
+	}
 	ctxt->base = base;
 
 	ldmsd_prdcr_lock(prdcr);
-	if (prdcr->conn_state == LDMSD_PRDCR_STATE_CONNECTED) {
-		/* issue stream subscribe request right away if connected */
-		rcmd = ldmsd_req_cmd_new(prdcr->xprt, LDMSD_STREAM_STATUS_REQ,
-					 oreqc, __on_stream_status_resp, ctxt);
-		rc = errno;
-		if (!rcmd)
-			goto rcmd_err;
-
-		rc = ldmsd_req_cmd_attr_term(rcmd);
-		if (rc)
-			goto rcmd_err;
-	} else {
-		free(ctxt);
+	if (prdcr->conn_state != LDMSD_PRDCR_STATE_CONNECTED) {
+		rc = ENOTCONN;
+		goto err;
 	}
+	/* Count the request before it can complete. */
+	pthread_mutex_lock(&base->lock);
+	base->pending++;
+	pthread_mutex_unlock(&base->lock);
+	rcmd = ldmsd_req_cmd_new(prdcr->xprt, LDMSD_STREAM_STATUS_REQ,
+				 oreqc, __on_stream_status_resp, ctxt);
+	if (!rcmd) {
+		rc = errno ? errno : ENOMEM;
+		goto err_pending;
+	}
+	ldmsd_req_cmd_cancel_fn_set(rcmd, __on_stream_status_cancel);
+	rc = ldmsd_req_cmd_attr_term(rcmd);
+	if (rc)
+		goto err_pending;
 	ldmsd_prdcr_unlock(prdcr);
 	return 0;
 
- rcmd_err:
-	ldmsd_prdcr_unlock(prdcr);
-	free(ctxt);
+ err_pending:
+	/*
+	 * Free rcmd under the producer lock, so that a disconnect
+	 * (ldmsd_xprt_term()) cannot also cancel it.
+	 */
 	if (rcmd)
 		ldmsd_req_cmd_free(rcmd);
+	/* The handler still holds its count, so this is not the last. */
+	pthread_mutex_lock(&base->lock);
+	base->pending--;
+	pthread_mutex_unlock(&base->lock);
+ err:
+	ldmsd_prdcr_unlock(prdcr);
+	free(ctxt->pname);
+	free(ctxt);
 	return rc;
 }
 
@@ -2503,104 +2628,71 @@ int prdcr_stream_status_handler(ldmsd_req_ctxt_t reqc)
 {
 	int rc;
 	char *prdcr_regex;
-	size_t cnt = 0;
-	struct ldmsd_sec_ctxt sctxt;
 	regex_t regex;
 	ldmsd_prdcr_t prdcr;
-	struct pstream_status_regex_ctxt *ctxt;
-	struct ldmsd_str_ent *pname, *nxt_pname;
+	struct pstream_status_regex_ctxt *ctxt = NULL;
 
 	prdcr_regex = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_REGEX);
 	if (!prdcr_regex) {
 		rc = EINVAL;
-		ctxt = NULL;
-		cnt = snprintf(reqc->line_buf, reqc->line_len,
-				"The attribute 'regex' is required by prdcr_stop_regex.");
+		snprintf(reqc->line_buf, reqc->line_len,
+				"The attribute 'regex' is required by prdcr_stream_status.");
 		goto send_resp_code;
 	}
-	ldmsd_req_ctxt_sec_get(reqc, &sctxt);
 
 	ctxt = calloc(1, sizeof(*ctxt));
 	if (!ctxt) {
 		free(prdcr_regex);
 		return ENOMEM;
 	}
-	TAILQ_INIT(&ctxt->prdcr_list);
-
+	pthread_mutex_init(&ctxt->lock, NULL);
+	ctxt->pending = 1; /* ours */
 	ctxt->stream_doc = json_doc_new();
-	if (!ctxt->stream_doc) {
+	/* The first entity allocated in a doc becomes its root. */
+	if (!ctxt->stream_doc || !json_dict_new(ctxt->stream_doc)) {
 		rc = ENOMEM;
+		snprintf(reqc->line_buf, reqc->line_len, "Memory allocation failure.");
 		goto send_resp_code;
 	}
-	pthread_mutex_init(&ctxt->lock, NULL);
 
 	rc = ldmsd_compile_regex(&regex, prdcr_regex, reqc->line_buf, reqc->line_len);
 	if (rc)
 		goto send_resp_code;
 
+	/* Forward the request to the matching connected producers. */
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR);
-	/* Count the producers matched the regex */
 	for (prdcr = ldmsd_prdcr_first(); prdcr; prdcr = ldmsd_prdcr_next(prdcr)) {
-		rc = regexec(&regex, prdcr->obj.name, 0, NULL, 0);
-		if (rc)
+		if (regexec(&regex, prdcr->obj.name, 0, NULL, 0))
 			continue;
-		if (prdcr->conn_state != LDMSD_PRDCR_STATE_CONNECTED)
-			continue;
-		pname = malloc(sizeof(*pname));
-		if (!pname) {
-			rc = ENOMEM;
-			goto free_ctxt;
-		}
-		pname->str = strdup(prdcr->obj.name);
-		if (!pname->str) {
-			free(pname);
-			rc = ENOMEM;
-			goto free_ctxt;
-		}
-		TAILQ_INSERT_TAIL(&ctxt->prdcr_list, pname, entry);
+		rc = __prdcr_stream_status(prdcr, reqc, ctxt);
+		if (!rc)
+			ctxt->sent++;
+		else if (rc != ENOTCONN)
+			ovis_log(config_log, OVIS_LERROR,
+				 "prdcr_stream_status: error %d forwarding "
+				 "the request to producer '%s'\n",
+				 rc, prdcr->obj.name);
 	}
-
-	/* Forward the request to the connected producers */
-	pname = TAILQ_FIRST(&ctxt->prdcr_list);
-	prdcr = ldmsd_prdcr_first();
-	while (pname && prdcr) {
-		if (0 != strcmp(pname->str, prdcr->obj.name))
-			goto next_prdcr;
-
-		nxt_pname = TAILQ_NEXT(pname, entry);
-		rc = __prdcr_stream_status(prdcr, reqc, ctxt, pname);
-		if (rc) {
-			/* Failed to forward the request.
-			 * Remove the producer name from the list
-			 */
-			pthread_mutex_lock(&ctxt->lock);
-			TAILQ_REMOVE(&ctxt->prdcr_list, pname, entry);
-			pthread_mutex_unlock(&ctxt->lock);
-			free(pname->str);
-			free(pname);
-		}
-		pname = nxt_pname;
-
-next_prdcr:
-		prdcr = ldmsd_prdcr_next(prdcr);
-	}
-
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 	regfree(&regex);
-	/* Don't reply now. LDMSD will reply when receiving the response from the producers. */
-	if (TAILQ_EMPTY(&ctxt->prdcr_list)) {
+	free(prdcr_regex);
+
+	if (!ctxt->sent) {
+		/* Nothing is outstanding, so our count is the only one. */
+		__pstream_status_free(ctxt);
 		snprintf(reqc->line_buf, reqc->line_len, "No matched producers");
 		reqc->errcode = ENOENT;
-		rc = 0;
-		goto free_ctxt;
+		ldmsd_send_req_response(reqc, reqc->line_buf);
+		return 0;
 	}
-	free(prdcr_regex);
+	/* Reply now if every response has already arrived; otherwise the last one replies. */
+	__pstream_status_put(ctxt, reqc);
 	return 0;
 
 send_resp_code:
 	reqc->errcode = rc;
-free_ctxt:
-	free(ctxt);
+	if (ctxt)
+		__pstream_status_free(ctxt);
 	ldmsd_send_req_response(reqc, reqc->line_buf);
 	free(prdcr_regex);
 	return rc;
@@ -2715,7 +2807,7 @@ static int prdcr_status_handler(ldmsd_req_ctxt_t reqc)
 			reqc->errcode = EINVAL;
 			ldmsd_send_req_response(reqc, reqc->line_buf);
 			rc = 0;
-			goto out;
+			goto prdcr_put;
 		}
 	}
 
@@ -2737,6 +2829,7 @@ static int prdcr_status_handler(ldmsd_req_ctxt_t reqc)
 				continue;
 			rc = __prdcr_status_json_obj(reqc, prdcr, count, summary);
 			if (rc) {
+				ldmsd_prdcr_put(prdcr, "iter");
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 				goto out;
 			}
@@ -2881,6 +2974,7 @@ int __prdcr_set_status_json_obj(ldmsd_req_ctxt_t reqc)
 		rc = __prdcr_set_status_handler(reqc, prdcr, &count,
 						setname, schema);
 		ldmsd_prdcr_unlock(prdcr);
+		ldmsd_prdcr_put(prdcr, "find");
 		if (rc)
 			goto out;
 	} else {
@@ -2892,6 +2986,7 @@ int __prdcr_set_status_json_obj(ldmsd_req_ctxt_t reqc)
 							setname, schema);
 			ldmsd_prdcr_unlock(prdcr);
 			if (rc) {
+				ldmsd_prdcr_put(prdcr, "iter");
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 				goto out;
 			}
@@ -2945,6 +3040,8 @@ static int strgp_add_handler(ldmsd_req_ctxt_t reqc)
 	char *perm_s = NULL;
 	struct timespec flush_interval = {0, 0};
 	struct ldmsd_sec_ctxt sec_ctxt = {};
+	ldmsd_cfgobj_store_t store = NULL;
+	ldmsd_strgp_t strgp = NULL; /* set only if this request created it */
 
 	reqc->errcode = 0;
 
@@ -3005,7 +3102,7 @@ static int strgp_add_handler(ldmsd_req_ctxt_t reqc)
 	}
 
 
-	ldmsd_cfgobj_store_t store = ldmsd_store_find_get(plugin);
+	store = ldmsd_store_find_get(plugin);
 	if (!store) {
 		reqc->errcode = ENOENT;
 		cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
@@ -3023,7 +3120,7 @@ static int strgp_add_handler(ldmsd_req_ctxt_t reqc)
 	if (perm_s)
 		perm = strtol(perm_s, NULL, 0);
 
-	ldmsd_strgp_t strgp = ldmsd_strgp_new_with_auth(name, uid, gid, perm);
+	strgp = ldmsd_strgp_new_with_auth(name, uid, gid, perm);
 	if (!strgp) {
 		if (errno == EEXIST)
 			goto eexist;
@@ -3031,9 +3128,20 @@ static int strgp_add_handler(ldmsd_req_ctxt_t reqc)
 			goto enomem;
 	}
 
-	ldmsd_store_get(store, "strgp");
-	strgp->store = store; /* cfgobj ref is released in strgp_del */
 	ldmsd_cfgobj_lock(&store->cfg);
+	/*
+	 * The store may have been termed since we found it. Its term
+	 * checks strgp_list and marks it deleted under this lock.
+	 */
+	if (ldmsd_cfgobj_is_deleted(&store->cfg)) {
+		ldmsd_cfgobj_unlock(&store->cfg);
+		reqc->errcode = ENOENT;
+		cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
+				"The plugin %s does not exist. Forgot load?\n", plugin);
+		goto send_reply;
+	}
+	ldmsd_store_get(store, "strgp");
+	strgp->store = store; /* cfgobj ref is released in ldmsd_strgp___del() */
 	LIST_INSERT_HEAD(&store->strgp_list, strgp, store_entry);
 	ldmsd_cfgobj_unlock(&store->cfg);
 
@@ -3088,16 +3196,11 @@ eregex:
 	reqc->errcode = rc;
 	cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
 				"Regular expression error: %s", regex_err);
-	goto strgp_del;
+	goto send_reply;
 enomem:
 	reqc->errcode = ENOMEM;
 	cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
 				"Memory allocation failed.");
-	if (!strgp)
-		goto send_reply;
-	/* let through */
-strgp_del:
-	ldmsd_strgp_del(name, &sec_ctxt);
 	goto send_reply;
 eexist:
 	reqc->errcode = EEXIST;
@@ -3110,8 +3213,16 @@ einval:
 			"The attribute '%s' is required by strgp_add.",
 			attr_name);
 send_reply:
-	if (reqc->errcode)
+	/*
+	 * Only delete a strgp that this request created; on EEXIST, the
+	 * strgp with this name belongs to someone else.
+	 */
+	if (reqc->errcode && strgp)
 		ldmsd_strgp_del(name, &sec_ctxt);
+	if (strgp)
+		ldmsd_strgp_put(strgp, "create");
+	if (store)
+		ldmsd_store_find_put(store);
 	ldmsd_send_req_response(reqc, reqc->line_buf);
 	free(name);
 	free(plugin);
@@ -3636,6 +3747,8 @@ static int strgp_status_handler(ldmsd_req_ctxt_t reqc)
 			strgp = ldmsd_strgp_next(strgp)) {
 			rc = __strgp_status_json_obj(reqc, strgp, strgp_cnt);
 			if (rc) {
+				ldmsd_strgp_put(strgp, "iter");
+				strgp = NULL;
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
 				goto out;
 			}
@@ -3902,6 +4015,7 @@ static int updtr_add_handler(ldmsd_req_ctxt_t reqc)
 			auto_interval ? auto_interval : "",
 			push ? " push=" : "", push ? push : "",
 			perm_s ? " perm" : "", perm_s ? perm_s : "");
+		ldmsd_updtr_put(updtr, "create");
 	}
 
 send_reply:
@@ -4327,6 +4441,8 @@ static int updtr_match_list_handler(ldmsd_req_ctxt_t reqc)
 				updtr = ldmsd_updtr_next(updtr)) {
 			rc = __updtr_match_list_json_obj(reqc, updtr, updtr_cnt);
 			if (rc) {
+				ldmsd_updtr_put(updtr, "iter");
+				updtr = NULL;
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 				goto out;
 			}
@@ -4680,6 +4796,8 @@ static int updtr_status_handler(ldmsd_req_ctxt_t reqc)
 				updtr = ldmsd_updtr_next(updtr)) {
 			rc = __updtr_status_json_obj(reqc, updtr, updtr_cnt);
 			if (rc) {
+				ldmsd_updtr_put(updtr, "iter");
+				updtr = NULL;
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 				goto out;
 			}
@@ -4808,12 +4926,16 @@ static int updtr_task_status_handler(ldmsd_req_ctxt_t reqc)
 			if (updtr_count) {
 				rc = linebuf_printf(reqc, ",\n");
 				if (rc) {
+					ldmsd_updtr_put(updtr, "iter");
+					updtr = NULL;
 					ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 					goto err;
 				}
 			}
 			rc = __updtr_task_tree_json_obj(reqc, updtr);
 			if (rc) {
+				ldmsd_updtr_put(updtr, "iter");
+				updtr = NULL;
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 				goto err;
 			}
@@ -4972,6 +5094,8 @@ static int prdcr_hint_tree_status_handler(ldmsd_req_ctxt_t reqc)
 			if (prdcr_count) {
 				rc = linebuf_printf(reqc, ",\n");
 				if (rc) {
+					ldmsd_prdcr_put(prdcr, "iter");
+					prdcr = NULL;
 					ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 					goto intr_err;
 				}
@@ -4980,6 +5104,8 @@ static int prdcr_hint_tree_status_handler(ldmsd_req_ctxt_t reqc)
 			rc = __prdcr_hint_set_tree_json_obj(reqc, prdcr);
 			ldmsd_prdcr_unlock(prdcr);
 			if (rc) {
+				ldmsd_prdcr_put(prdcr, "iter");
+				prdcr = NULL;
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 				goto intr_err;
 			}
@@ -5506,6 +5632,7 @@ int __plugn_status_json_obj(ldmsd_req_ctxt_t reqc)
 		if (count) {
 			rc = linebuf_printf(reqc, ",\n");
 			if (rc) {
+				ldmsd_sampler_put(samp, "iter");
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
 				goto err;
 			}
@@ -5520,6 +5647,7 @@ int __plugn_status_json_obj(ldmsd_req_ctxt_t reqc)
 			samp->api->base.flags & LDMSD_PLUGIN_MULTI_INSTANCE ? "M" : "S",
 			samp->plugin->libpath);
 		if (rc) {
+			ldmsd_sampler_put(samp, "iter");
 			ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
 			goto err;
 		}
@@ -5530,6 +5658,7 @@ int __plugn_status_json_obj(ldmsd_req_ctxt_t reqc)
 		if (count) {
 			rc = linebuf_printf(reqc, ",\n");
 			if (rc) {
+				ldmsd_store_put(store, "iter");
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
 				goto err;
 			}
@@ -5544,6 +5673,7 @@ int __plugn_status_json_obj(ldmsd_req_ctxt_t reqc)
 				store->api->base.flags & LDMSD_PLUGIN_MULTI_INSTANCE ? "M" : "S",
 				store->plugin->libpath);
 		if (rc) {
+			ldmsd_store_put(store, "iter");
 			ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
 			goto err;
 		}
@@ -5681,8 +5811,8 @@ static int plugn_config_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_cfgobj_t cfg;
 	char *attr_copy = NULL;
 	size_t cnt = 0;
-	ldmsd_cfgobj_sampler_t sampler;
-	ldmsd_cfgobj_store_t store;
+	ldmsd_cfgobj_sampler_t sampler = NULL;
+	ldmsd_cfgobj_store_t store = NULL;
 
 	reqc->errcode = 0;
 
@@ -5703,11 +5833,10 @@ static int plugn_config_handler(ldmsd_req_ctxt_t reqc)
 			goto send_reply;
 		}
 		cfg = &store->cfg;
-		ldmsd_store_find_put(store);
 	} else {
 		cfg = &sampler->cfg;
-		ldmsd_sampler_find_put(sampler);
 	}
+	/* The "find" reference is held until send_reply. */
 
 	config_attr = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_STRING);
 	if (!config_attr) {
@@ -5755,7 +5884,8 @@ static int plugn_config_handler(ldmsd_req_ctxt_t reqc)
 
 	ldmsd_cfgobj_lock(cfg);
 	if (sampler) {
-		if (sampler->state == LDMSD_SAMP_STATE_RUNNING) {
+		if (sampler->state == LDMSD_SAMP_STATE_RUNNING ||
+		    sampler->state == LDMSD_SAMP_STATE_STOPPING) {
 			reqc->errcode = EBUSY;
 			reqc->line_off = snprintf(reqc->line_buf, reqc->line_len,
 						  "The plugin instance '%s' is running. " \
@@ -5812,6 +5942,10 @@ einval:
 			attr_name);
 	goto send_reply;
 send_reply:
+	if (sampler)
+		ldmsd_sampler_find_put(sampler);
+	if (store)
+		ldmsd_store_find_put(store);
 	ldmsd_send_req_response(reqc, reqc->line_buf);
 	free(instance_name);
 	free(config_attr);
@@ -5843,8 +5977,11 @@ static int __plugn_usage_string(ldmsd_req_ctxt_t reqc)
 		} else {
 			rc = linebuf_printf(reqc, "%s\n", samp->cfg.name);
 		}
-		if (rc)
+		if (rc) {
+			ldmsd_sampler_put(samp, "iter");
+			ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
 			goto out;
+		}
 		count++;
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
@@ -5860,8 +5997,11 @@ static int __plugn_usage_string(ldmsd_req_ctxt_t reqc)
 		} else {
 			rc = linebuf_printf(reqc, "%s\n", store->cfg.name);
 		}
-		if (rc)
+		if (rc) {
+			ldmsd_store_put(store, "iter");
+			ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
 			goto out;
+		}
 		count++;
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
@@ -6629,6 +6769,15 @@ static int __greeting_path_resp_handler(ldmsd_req_cmd_t rcmd)
 	return 0;
 }
 
+/* The first producer disconnected before it responded. */
+static void __greeting_path_cancel(ldmsd_req_cmd_t rcmd, int reason)
+{
+	rcmd->org_reqc->errcode = reason;
+	ldmsd_send_req_response(rcmd->org_reqc,
+			"The first producer disconnected before it responded.");
+	free(rcmd->ctxt);
+}
+
 static int __greeting_path_req_handler(ldmsd_req_ctxt_t reqc)
 {
 	ldmsd_prdcr_t prdcr;
@@ -6652,22 +6801,41 @@ static int __greeting_path_req_handler(ldmsd_req_ctxt_t reqc)
 		attr.discrim = 0;
 		ldmsd_append_reply(reqc, (char *)&attr.discrim, sizeof(attr.discrim), LDMSD_REQ_EOM_F);
 	} else {
-		ldmsd_prdcr_lock(prdcr);
 		char *ctxt = strdup(myself);
 		if (!ctxt) {
 			ovis_log(config_log, OVIS_LCRITICAL, "Out of memory\n");
+			ldmsd_prdcr_put(prdcr, "iter");
 			return ENOMEM;
 		}
+		ldmsd_prdcr_lock(prdcr);
+		if (prdcr->conn_state != LDMSD_PRDCR_STATE_CONNECTED) {
+			/* No xprt to forward the request on. */
+			ldmsd_prdcr_unlock(prdcr);
+			ldmsd_prdcr_put(prdcr, "iter");
+			free(ctxt);
+			reqc->errcode = ENOTCONN;
+			ldmsd_send_req_response(reqc, "The first producer is not connected.");
+			return 0;
+		}
+		req_ctxt_tree_lock(); /* required by alloc_req_cmd_ctxt() */
 		rcmd = alloc_req_cmd_ctxt(prdcr->xprt, ldms_xprt_msg_max(prdcr->xprt),
 						LDMSD_GREETING_REQ, reqc,
 						__greeting_path_resp_handler, ctxt);
-		ldmsd_prdcr_unlock(prdcr);
+		if (rcmd)
+			ldmsd_req_cmd_cancel_fn_set(rcmd, __greeting_path_cancel);
+		req_ctxt_tree_unlock();
 		if (!rcmd) {
+			ldmsd_prdcr_unlock(prdcr);
+			ldmsd_prdcr_put(prdcr, "iter");
 			reqc->errcode = ENOMEM;
 			ldmsd_send_req_response(reqc, "Out of Memory");
 			free(ctxt);
 			return 0;
 		}
+		/*
+		 * Send under the producer lock: a disconnect cancels and frees
+		 * rcmd (ldmsd_xprt_term() under the producer lock).
+		 */
 		attr.attr_id = LDMSD_ATTR_PATH;
 		attr.attr_len = 0;
 		attr.discrim = 1;
@@ -6678,6 +6846,8 @@ static int __greeting_path_req_handler(ldmsd_req_ctxt_t reqc)
 		__ldmsd_append_buffer(rcmd->reqc, (char *)&attr.discrim,
 					sizeof(attr.discrim), LDMSD_REQ_EOM_F,
 						LDMSD_REQ_TYPE_CONFIG_CMD);
+		ldmsd_prdcr_unlock(prdcr);
+		ldmsd_prdcr_put(prdcr, "iter");
 	}
 	return 0;
 }
@@ -6866,6 +7036,8 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_AUTH);
 	for (auth = (ldmsd_auth_t)ldmsd_cfgobj_first(LDMSD_CFGOBJ_AUTH); auth;
 			auth = (ldmsd_auth_t)ldmsd_cfgobj_next(&auth->obj)) {
+		/* Wait for the constructor of a new auth domain to finish. */
+		ldmsd_cfgobj_lock(&auth->obj);
 		fprintf(fp, "auth_add name=%s plugin=%s", auth->obj.name, auth->plugin);
 		if (auth->attrs) {
 			for (i = 0; i < auth->attrs->count; i++) {
@@ -6874,6 +7046,7 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 			}
 		}
 		fprintf(fp, "\n");
+		ldmsd_cfgobj_unlock(&auth->obj);
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_AUTH);
 	/* Listeners */
@@ -7011,6 +7184,11 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_STRGP);
 	for (strgp = ldmsd_strgp_first(); strgp;
 		strgp = ldmsd_strgp_next(strgp)) {
+		/*
+		 * strgp_start/stop change the state and obj.perm under the
+		 * strgp lock; the lock order is STRGP tree -> strgp.
+		 */
+		ldmsd_strgp_lock(strgp);
 		fprintf(fp, "strgp_add name=%s "
 			"plugin=%s "
 			"container=%s "
@@ -7035,6 +7213,7 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 		}
 		if (strgp->state == LDMSD_STRGP_STATE_RUNNING)
 			fprintf(fp, "strgp_start name=%s\n", strgp->obj.name);
+		ldmsd_strgp_unlock(strgp);
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
 	goto send_reply;
@@ -7923,14 +8102,22 @@ static void __prdset_stats_reset(struct timespec *now, int reset_flags)
 	ldmsd_prdcr_set_t prdset;
 	struct rbn *rbn;
 
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR);
 	for (prdcr = ldmsd_prdcr_first(); prdcr; prdcr = ldmsd_prdcr_next(prdcr)) {
 		ldmsd_prdcr_lock(prdcr);
 		RBT_FOREACH(rbn, &prdcr->set_tree) {
 			prdset = container_of(rbn, struct ldmsd_prdcr_set, rbn);
+			/*
+			 * The update and store paths change the stats and
+			 * strgp_list under the producer set lock.
+			 */
+			pthread_mutex_lock(&prdset->lock);
 			ldmsd_prdcr_set_stats_reset(prdset, now, reset_flags);
+			pthread_mutex_unlock(&prdset->lock);
 		}
 		ldmsd_prdcr_unlock(prdcr);
 	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 }
 
 /**
@@ -8300,6 +8487,12 @@ static char * __prdcr_stats_as_json(size_t *json_sz)
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR);
 	for (prdcr = ldmsd_prdcr_first(); prdcr;
 			prdcr = ldmsd_prdcr_next(prdcr)) {
+		/*
+		 * A new producer is in the tree before its constructor has
+		 * initialized it; the constructor holds the producer lock
+		 * until it is done.
+		 */
+		ldmsd_prdcr_lock(prdcr);
 		prdcr_count += 1;
 		switch (prdcr->conn_state) {
 		case LDMSD_PRDCR_STATE_STOPPED:
@@ -8322,6 +8515,7 @@ static char * __prdcr_stats_as_json(size_t *json_sz)
 			break;
 		}
 		set_count += rbt_card(&prdcr->set_tree);
+		ldmsd_prdcr_unlock(prdcr);
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 
@@ -8436,6 +8630,8 @@ static char * __set_stats_as_json(size_t *json_sz, int is_summary)
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_UPDTR);
 	for (updtr = ldmsd_updtr_first(); updtr;
 			updtr = ldmsd_updtr_next(updtr)) {
+		/* match_list and prdcr_tree are modified under the updater lock. */
+		ldmsd_updtr_lock(updtr);
 		if (!LIST_EMPTY(&updtr->match_list)) {
 			LIST_FOREACH(match, &updtr->match_list, entry) {
 				ldmsd_prdcr_ref_t ref;
@@ -8480,6 +8676,7 @@ static char * __set_stats_as_json(size_t *json_sz, int is_summary)
 				ldmsd_prdcr_unlock(ref->prdcr);
 			}
 		}
+		ldmsd_updtr_unlock(updtr);
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 
@@ -8993,20 +9190,65 @@ void ldmsd_xprt_term(ldms_t x)
 	}
 	__RSE_rbt_unlock();
 
-	/* Free outstanding configuration requests */
-	req_ctxt_tree_lock();
+	/*
+	 * Clean up the outstanding configuration requests on \c x.
+	 *
+	 * Requests received on \c x (REQ_CTXT_KEY_F_REM_REQ) are taken out
+	 * of the tree, since no more of them can arrive. A request still
+	 * being received holds the reference that ldmsd_process_config_request()
+	 * would have put, so put it here. A request that was received whole is
+	 * referenced only by whoever is still using it (e.g. a command
+	 * forwarded for it), which puts it when done.
+	 *
+	 * Requests we sent on \c x (REQ_CTXT_KEY_F_LOC_REQ) will never get
+	 * a response. Each belongs to an ldmsd_req_cmd, which may also hold a
+	 * reference on the request it was forwarded for. If the command has a
+	 * cancel callback, collect it, call the callback without the msg_tree
+	 * lock (it may reply to the original request), and free the command
+	 * with free_req_cmd_ctxt() so that every reference is put. A command
+	 * without a cancel callback is left for its creator to free.
+	 */
+	TAILQ_HEAD(, ldmsd_req_cmd) cancel_list = TAILQ_HEAD_INITIALIZER(cancel_list);
+	ldmsd_req_cmd_t rcmd;
 	ldmsd_req_ctxt_t reqc;
+	uint64_t conn_id = ldms_xprt_conn_id(x);
+	req_ctxt_tree_lock();
 	rbn = rbt_min(&msg_tree);
 	while (rbn) {
 		struct rbn *next_rbn = rbn_succ(rbn);
 		reqc = container_of(rbn, struct ldmsd_req_ctxt, rbn);
-		if (reqc->key.flags != REQ_CTXT_KEY_F_CFGFILE) {
-			if (reqc->key.conn_id == ldms_xprt_conn_id(x))
-				__free_req_ctxt(reqc);
+		if (reqc->key.conn_id != conn_id)
+			goto next;
+		switch (reqc->key.flags) {
+		case REQ_CTXT_KEY_F_LOC_REQ:
+			rcmd = reqc->ctxt;
+			if (!rcmd->cancel_handler)
+				break;
+			/* So that a late response cannot find it. */
+			rbt_del(&msg_tree, &reqc->rbn);
+			reqc->in_tree = 0;
+			TAILQ_INSERT_TAIL(&cancel_list, rcmd, term_entry);
+			break;
+		case REQ_CTXT_KEY_F_REM_REQ:
+			rbt_del(&msg_tree, &reqc->rbn);
+			reqc->in_tree = 0;
+			if (!reqc->eom_rcvd)
+				req_ctxt_ref_put(reqc);
+			break;
+		default:
+			break;
 		}
+	next:
 		rbn = next_rbn;
 	}
 	req_ctxt_tree_unlock();
+
+	while ((rcmd = TAILQ_FIRST(&cancel_list))) {
+		TAILQ_REMOVE(&cancel_list, rcmd, term_entry);
+		if (rcmd->cancel_handler)
+			rcmd->cancel_handler(rcmd, ENOTCONN);
+		ldmsd_req_cmd_free(rcmd);
+	}
 }
 
 int ldmsd_auth_opt_add(struct attr_value_list *auth_attrs, char *name, char *val)
@@ -9548,21 +9790,31 @@ __upd_time_stats_json_obj(ldmsd_req_ctxt_t reqc, ldmsd_updtr_t updtr,
 	if (rc)
 		return rc;
 
+	/*
+	 * match_list and prdcr_tree are modified, and their entries freed,
+	 * under the updater lock (updtr_prdcr_del, updtr_match_del, and
+	 * updtr_del, which drains prdcr_tree).
+	 */
+	ldmsd_updtr_lock(updtr);
 	if (!summary) {
 		/* Histogram -- only emit if warmup is complete */
 		json_doc_t jdoc = json_doc_new();
-		if (!jdoc)
-			return ENOMEM;
+		if (!jdoc) {
+			rc = ENOMEM;
+			goto out;
+		}
 		json_entity_t hist_dict = ovis_histogram2dict(jdoc, &updtr->hist);
 		if (hist_dict) {
 			jbuf_t jbuf = json_entity_dump(NULL, hist_dict);
 			json_doc_free(jdoc);
-			if (!jbuf)
-				return ENOMEM;
+			if (!jbuf) {
+				rc = ENOMEM;
+				goto out;
+			}
 			rc = linebuf_printf(reqc, "\"histogram\":%s,", jbuf->buf);
 			jbuf_free(jbuf);
 			if (rc)
-				return rc;
+				goto out;
 		} else {
 			json_doc_free(jdoc);
 		}
@@ -9597,6 +9849,7 @@ __upd_time_stats_json_obj(ldmsd_req_ctxt_t reqc, ldmsd_updtr_t updtr,
 	rc = linebuf_printf(reqc, "}");
 
 out:
+	ldmsd_updtr_unlock(updtr);
 	return rc;
 }
 
@@ -9630,6 +9883,9 @@ static int update_time_stats_handler(ldmsd_req_ctxt_t reqc)
 			goto out;
 		}
 		rc = __upd_time_stats_json_obj(reqc, updtr, summary);
+		ldmsd_updtr_put(updtr, "find");
+		if (rc)
+			goto err;
 	} else {
 		ldmsd_cfg_lock(LDMSD_CFGOBJ_UPDTR);
 		for (updtr = ldmsd_updtr_first(); updtr;
@@ -9637,12 +9893,14 @@ static int update_time_stats_handler(ldmsd_req_ctxt_t reqc)
 			if (cnt) {
 				rc = linebuf_printf(reqc, ",");
 				if (rc) {
+					ldmsd_updtr_put(updtr, "iter");
 					ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 					goto err;
 				}
 			}
 			rc = __upd_time_stats_json_obj(reqc, updtr, summary);
 			if (rc) {
+				ldmsd_updtr_put(updtr, "iter");
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 				goto err;
 			}
@@ -9975,6 +10233,7 @@ static int store_time_stats_handler(ldmsd_req_ctxt_t reqc)
 			pthread_mutex_unlock(&prdset->lock);
 			if (rc) {
 				ldmsd_prdcr_unlock(prdcr);
+				ldmsd_prdcr_put(prdcr, "iter");
 				ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 				goto err;
 			}
@@ -10029,6 +10288,7 @@ err:
 		rc = 0;
 	ldmsd_send_req_response(reqc, reqc->line_buf);
 out:
+	ldmsd_strgp_put(strgp, "find");
 	free(name);
 	json_doc_free(jdoc);
 	jbuf_free(jbuf);
@@ -10038,10 +10298,12 @@ out:
 static void __updtr_stats_reset()
 {
 	ldmsd_updtr_t updtr;
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_UPDTR);
 	for (updtr = ldmsd_updtr_first(); updtr;
 		updtr = ldmsd_updtr_next(updtr)) {
 		ovis_histogram_reset(&updtr->hist);
 	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 }
 
 static int stats_reset_handler(ldmsd_req_ctxt_t reqc)
@@ -10198,8 +10460,11 @@ static void __updtr_time_stats_reset(ldmsd_updtr_t updtr, struct timespec *now)
 	ldmsd_prdcr_t prdcr;
 	ldmsd_prdcr_set_t prdset;
 	const char *str;
-	int have_match = !LIST_EMPTY(&updtr->match_list);
+	int have_match;
 
+	/* The lists are modified under the updater lock. */
+	ldmsd_updtr_lock(updtr);
+	have_match = !LIST_EMPTY(&updtr->match_list);
 	/* A NULL match means that all sets of the producers are reset. */
 	match = have_match ? LIST_FIRST(&updtr->match_list) : NULL;
 	do {
@@ -10230,6 +10495,7 @@ static void __updtr_time_stats_reset(ldmsd_updtr_t updtr, struct timespec *now)
 			match = LIST_NEXT(match, entry);
 	} while (match);
 	ovis_histogram_reset(&updtr->hist);
+	ldmsd_updtr_unlock(updtr);
 }
 
 static int update_time_stats_reset_handler(ldmsd_req_ctxt_t reqc)
@@ -10766,10 +11032,23 @@ static int __cidr2addr6(const char *cdir_str, struct ldms_addr *addr, int *prefi
 /* Aggregator */
 /* The implementation is in ldmsd_prdcr.c */
 extern int prdcr_ref_cmp(void *a, const void *b);
+/* The implementations are in ldmsd_updtr.c */
+extern ldmsd_prdcr_ref_t prdcr_ref_new(ldmsd_prdcr_t prdcr);
+extern void prdcr_ref_free(ldmsd_prdcr_ref_t ref);
 
 static void prdcr_listen___del(ldmsd_cfgobj_t obj)
 {
 	ldmsd_prdcr_listen_t pl = (ldmsd_prdcr_listen_t)obj;
+	struct rbn *rbn;
+	ldmsd_prdcr_ref_t pref;
+
+	/* Put back the references on the advertised producers. No lock:
+	 * this is the last reference. */
+	while ((rbn = rbt_min(&pl->prdcr_tree))) {
+		rbt_del(&pl->prdcr_tree, rbn);
+		pref = container_of(rbn, struct ldmsd_prdcr_ref, rbn);
+		prdcr_ref_free(pref);
+	}
 	if (pl->cidr_str)
 		free((char*)pl->cidr_str);
 	if (pl->hostname_regex_s) {
@@ -10843,6 +11122,8 @@ static int prdcr_listen_add_handler(ldmsd_req_ctxt_t reqc)
 		else
 			goto enomem;
 	}
+	/* prdcr_listen___del() walks this, so initialize it first. */
+	rbt_init(&pl->prdcr_tree, prdcr_ref_cmp);
 
 	pl->auto_start = 1;
 	if (disabled_start) {
@@ -11016,7 +11297,6 @@ static int prdcr_listen_add_handler(ldmsd_req_ctxt_t reqc)
 	advtr_xprt = NULL;
 
 update_prdcr_tree:
-	rbt_init(&pl->prdcr_tree, prdcr_ref_cmp);
 	ldmsd_cfgobj_unlock(&pl->obj);
 
 send_reply:
@@ -11060,14 +11340,12 @@ einval_active:
 err:
 	if (pl) {
 		ldmsd_cfgobj_unlock(&pl->obj);
-		ldmsd_cfgobj_rm(&pl->obj);
-		ldmsd_cfgobj_put(&pl->obj, "init");
+		ldmsd_cfgobj_del(&pl->obj);
 	}
 	goto send_reply;
 }
 
 /* This is implemented in ldmsd_cfgobj.c */
-extern struct rbt *cfgobj_trees[];
 static int prdcr_listen_del_handler(ldmsd_req_ctxt_t reqc)
 {
 	int rc = 0;
@@ -11112,18 +11390,34 @@ static int prdcr_listen_del_handler(ldmsd_req_ctxt_t reqc)
 			goto send_reply;
 		}
 
-		if (ldmsd_cfgobj_refcount(&pl->obj) > 2) {
+		/*
+		 * Nothing links to a producer listener, so a stopped one can
+		 * always be deleted. An advertisement still being processed
+		 * holds an "iter" reference; the listener is freed when it
+		 * is put.
+		 */
+		if (ldmsd_cfgobj_unpublish(&pl->obj)) {
+			/* ENOENT: prdcr_listen_add is failing and removing it. */
 			ldmsd_cfgobj_unlock(&pl->obj);
 			ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR_LISTEN);
-			reqc->errcode = EBUSY;
+			reqc->errcode = ENOENT;
 			reqc->line_off = snprintf(reqc->line_buf, reqc->line_len,
-						"The producer listen '%s' is in use.\n",
+						"The producer listen '%s' does not exist.\n",
 						name);
 			goto send_reply;
 		}
-
-		rbt_del(cfgobj_trees[LDMSD_CFGOBJ_PRDCR_LISTEN], &pl->obj.rbn);
+		/*
+		 * Release the advertised producers now, so that they can be
+		 * deleted, rather than when the last reference is put. The
+		 * deleted flag keeps advertisements from refilling the tree.
+		 */
+		struct rbn *rbn;
+		while ((rbn = rbt_min(&pl->prdcr_tree))) {
+			rbt_del(&pl->prdcr_tree, rbn);
+			prdcr_ref_free(container_of(rbn, struct ldmsd_prdcr_ref, rbn));
+		}
 		ldmsd_cfgobj_put(&pl->obj, "cfgobj_tree"); /* Put back the reference from the tree */
+		ldmsd_cfgobj_put(&pl->obj, "init"); /* create reference */
 		ldmsd_cfgobj_unlock(&pl->obj);
 		goto unlock_tree;
 	}
@@ -11177,17 +11471,25 @@ static int prdcr_listen_start_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_cfgobj_lock(&pl->obj);
 	rc = ldmsd_cfgobj_access_check(&pl->obj, 0222, &sctxt);
 	if (rc) {
-		ldmsd_cfgobj_unlock(&pl->obj);
 		reqc->errcode = EACCES;
 		reqc->line_off = snprintf(reqc->line_buf, reqc->line_len,
 					"Permission denied");
-		goto send_reply;
+		goto out;
+	}
+	/* Found before a concurrent delete. */
+	if (ldmsd_cfgobj_is_deleted(&pl->obj)) {
+		rc = reqc->errcode = ENOENT;
+		reqc->line_off = snprintf(reqc->line_buf, reqc->line_len,
+					"The listen_producer '%s' does not exist.",
+					name);
+		goto out;
 	}
 
 	pl->obj.perm |= LDMSD_PERM_DSTART;
 	pl->state = LDMSD_PRDCR_LISTEN_STATE_RUNNING;
-	ldmsd_cfgobj_find_put(&pl->obj);
+out:
 	ldmsd_cfgobj_unlock(&pl->obj);
+	ldmsd_cfgobj_find_put(&pl->obj);
 
 send_reply:
 	ldmsd_send_req_response(reqc, reqc->line_buf);
@@ -11235,8 +11537,8 @@ static int prdcr_listen_stop_handler(ldmsd_req_ctxt_t reqc)
 	pl->obj.perm &= ~LDMSD_PERM_DSTART;
 	pl->state = LDMSD_PRDCR_LISTEN_STATE_STOPPED;
 out:
-	ldmsd_cfgobj_find_put(&pl->obj);
 	ldmsd_cfgobj_unlock(&pl->obj);
+	ldmsd_cfgobj_find_put(&pl->obj);
 
 send_reply:
 	ldmsd_send_req_response(reqc, reqc->line_buf);
@@ -11308,16 +11610,23 @@ static int prdcr_listen_status_handler(ldmsd_req_ctxt_t reqc)
 			goto err;
 		if (summary == 0) {
 			prdcr_cnt = 0;
+			/* Advertisements modify prdcr_tree under the pl lock. */
+			ldmsd_cfgobj_lock(&pl->obj);
 			RBT_FOREACH(rbn, &pl->prdcr_tree) {
 				pref = container_of(rbn, struct ldmsd_prdcr_ref, rbn);
 				if (prdcr_cnt) {
-					if ((rc = linebuf_printf(reqc, ",")))
-						goto err;
+					rc = linebuf_printf(reqc, ",");
+					if (rc)
+						break;
 				}
-				if ((rc = linebuf_printf(reqc, "\"%s\"", pref->prdcr->obj.name)))
-					goto err;
+				rc = linebuf_printf(reqc, "\"%s\"", pref->prdcr->obj.name);
+				if (rc)
+					break;
 				prdcr_cnt++;
 			}
+			ldmsd_cfgobj_unlock(&pl->obj);
+			if (rc)
+				goto err;
 		}
 		if ((rc = linebuf_printf(reqc, "]}")))
 			goto err;
@@ -11373,6 +11682,10 @@ enum ldmsd_prdcr_type __prdcr_listen_prdcr_type(ldmsd_prdcr_listen_t pl)
 	return LDMSD_PRDCR_TYPE_ADVERTISED_PASSIVE;
 }
 
+/*
+ * On success, the returned producer holds a "create" reference that the
+ * caller must put.
+ */
 ldmsd_prdcr_t __advertised_prdcr_new(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t pl,
 				     const char *prdcr_name)
 {
@@ -11497,8 +11810,7 @@ err:
 
 /* The implementation is in ldmsd_updtr.c */
 extern int __ldmsd_updtr_prdcr_add(ldmsd_updtr_t updtr, ldmsd_prdcr_t prdcr);
-/* The implementations are in ldmsd_prdcr.c */
-extern ldmsd_prdcr_ref_t prdcr_ref_new(ldmsd_prdcr_t prdcr);
+/* The implementation is in ldmsd_prdcr.c */
 extern void prdcr_connect_cb(ldms_t x, ldms_xprt_event_t e, void *cb_arg);
 static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t pl, struct ldms_addr *rem_addr)
 {
@@ -11508,7 +11820,9 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 	char *adv_port;
 	char *attr_name;
 	char prdcr_name[NI_MAXHOST + NI_MAXSERV + 1];
-	ldmsd_prdcr_t prdcr;
+	ldmsd_prdcr_t prdcr = NULL;
+	ldmsd_prdcr_t prdcr_found = NULL; /* holds the "find" reference */
+	ldmsd_prdcr_t prdcr_created = NULL; /* holds the "create" reference */
 	ldmsd_prdcr_ref_t pl_pref, updtr_pref;
 	struct rbn *rbn;
 	struct ldmsd_sec_ctxt sctxt;
@@ -11546,7 +11860,7 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 	uid = sctxt.crd.uid;
 	gid = sctxt.crd.gid;
 
-	prdcr = ldmsd_prdcr_find(prdcr_name);
+	prdcr = prdcr_found = ldmsd_prdcr_find(prdcr_name);
 	if (prdcr) {
 		ldmsd_prdcr_lock(prdcr);
 		if (prdcr->type == LDMSD_PRDCR_TYPE_ADVERTISED_PASSIVE) {
@@ -11612,12 +11926,41 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 		}
 		ldmsd_prdcr_unlock(prdcr);
 	} else {
-		prdcr = __advertised_prdcr_new(reqc, pl, prdcr_name);
+		prdcr = prdcr_created = __advertised_prdcr_new(reqc, pl, prdcr_name);
 		if (!prdcr) {
 			rc = errno;
 			goto out;
 		}
 		is_new_prdcr = 1;
+		pl_pref = prdcr_ref_new(prdcr);
+		if (!pl_pref) {
+			if (errno == ENOENT) {
+				/* A concurrent prdcr_del removed it already. */
+				rc = ENOENT;
+				goto out;
+			}
+			/* Completely remove producer as it was just created. */
+			ldmsd_cfgobj_del(&prdcr->obj);
+			goto enomem;
+		}
+		/*
+		 * Another advertisement matching the same listener, or a
+		 * status request, may use prdcr_tree concurrently. Hold the
+		 * pl lock only around the tree operations: the code below
+		 * takes the producer lock and the UPDTR tree lock.
+		 */
+		ldmsd_cfgobj_lock(&pl->obj);
+		if (ldmsd_cfgobj_is_deleted(&pl->obj)) {
+			/*
+			 * The listener was deleted while we held "iter", and
+			 * its tree was drained. Do not add to it; keep the
+			 * producer, as for an existing advertised producer.
+			 */
+			ldmsd_cfgobj_unlock(&pl->obj);
+			prdcr_ref_free(pl_pref);
+			rc = ENOENT;
+			goto out;
+		}
 		rbn = rbt_find(&pl->prdcr_tree, prdcr_name);
 		if (rbn) {
 			ovis_log(NULL, OVIS_LINFO, "Producer %s does not exist, but " \
@@ -11628,16 +11971,10 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 			assert((rbn == NULL) && ("Node (rbn) unexpected in the tree"));
 			/* Handle the case when assert() is disabled at compile time. */
 			rbt_del(&pl->prdcr_tree, rbn);
-			pl_pref = (ldmsd_prdcr_ref_t)container_of(rbn, struct ldmsd_prdcr_ref, rbn);
-			free(pl_pref); /* No need to put back prdcr. It has disappeared from the cfgobj_tree */
-		}
-		pl_pref = prdcr_ref_new(prdcr);
-		if (!pl_pref) {
-			/* Completely remove producer as it was just created. */
-			ldmsd_cfgobj_del(&prdcr->obj);
-			goto enomem;
+			prdcr_ref_free(container_of(rbn, struct ldmsd_prdcr_ref, rbn));
 		}
 		rbt_ins(&pl->prdcr_tree, &pl_pref->rbn);
+		ldmsd_cfgobj_unlock(&pl->obj);
 
 		if (prdcr->type == LDMSD_PRDCR_TYPE_ADVERTISED_PASSIVE) {
 			prdcr->xprt = ldms_xprt_get(x, "prdcr");
@@ -11705,6 +12042,10 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 		}
 	}
 out:
+	if (prdcr_found)
+		ldmsd_prdcr_put(prdcr_found, "find");
+	if (prdcr_created)
+		ldmsd_prdcr_put(prdcr_created, "create");
 	free(adv_hostname);
 	free(adv_port);
 	ldms_xprt_put(x, "process_advertisement");
@@ -11787,27 +12128,36 @@ static int advertise_handler(ldmsd_req_ctxt_t reqc)
 						"The attribute 'hostname' is required.");
 		goto send_reply;
 	}
+	/*
+	 * Hold the tree lock only while searching. The "iter" reference
+	 * keeps the matched prdcr_listen alive while the advertisement is
+	 * processed, which takes the PRDCR and UPDTR tree locks.
+	 */
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR_LISTEN);
 	for (pl = (ldmsd_prdcr_listen_t)ldmsd_cfgobj_first(LDMSD_CFGOBJ_PRDCR_LISTEN);
 			pl; pl = (ldmsd_prdcr_listen_t)ldmsd_cfgobj_next(&pl->obj))
 	{
 		if (pl->state != LDMSD_PRDCR_LISTEN_STATE_RUNNING)
 			continue;
-		if (__is_advertiser_matched(pl, &rem_addr, hostname)) {
-			/* The hostname matches the regular expression. */
-			reqc->errcode = __process_advertisement(reqc, pl, &rem_addr);
-			if (reqc->errcode) {
-				if (reqc->errcode == EBUSY) {
-					snprintf(reqc->line_buf, reqc->line_len,
-						"The client already has a running "
-						"producer with the given name.");
-				} else {
-					snprintf(reqc->line_buf, reqc->line_len,
-						"An error '%d' occurred on the peer.", reqc->errcode);
-				}
+		if (__is_advertiser_matched(pl, &rem_addr, hostname))
+			break;
+	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR_LISTEN);
+	if (pl) {
+		/* The hostname matches the regular expression. */
+		reqc->errcode = __process_advertisement(reqc, pl, &rem_addr);
+		if (reqc->errcode) {
+			if (reqc->errcode == EBUSY) {
+				snprintf(reqc->line_buf, reqc->line_len,
+					"The client already has a running "
+					"producer with the given name.");
+			} else {
+				snprintf(reqc->line_buf, reqc->line_len,
+					"An error '%d' occurred on the peer.", reqc->errcode);
 			}
-			ldmsd_cfgobj_put(&pl->obj, "iter"); /* Put back the 'first' or 'next' reference */
-			goto send_reply;
 		}
+		ldmsd_cfgobj_put(&pl->obj, "iter"); /* Put back the 'first' or 'next' reference */
+		goto send_reply;
 	}
 	/*
 	 * The advertisement doesn't match any listening producers
@@ -11831,12 +12181,16 @@ static int advertiser_add_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_prdcr_t prdcr;
 	prdcr = __prdcr_add_handler(reqc, "advertiser_add", "advertiser");
 	if (prdcr) {
+		/* See prdcr_add_handler(). */
+		ldmsd_prdcr_lock(prdcr);
 		__dlog(DLOG_CFGOK, "advertiser_add name=%s xprt=%s host=%s port=%u "
 			"auth=%s uid=%d gid=%d perm=%o\n",
 			prdcr->obj.name, prdcr->xprt_name, prdcr->host_name,
 			prdcr->port_no, prdcr->conn_auth_dom_name,
 			(int)prdcr->obj.uid, (int)prdcr->obj.gid,
 			(unsigned)prdcr->obj.perm);
+		ldmsd_prdcr_unlock(prdcr);
+		ldmsd_prdcr_put(prdcr, "create");
 	}
 
 	ldmsd_send_req_response(reqc, reqc->line_buf);
@@ -11847,8 +12201,15 @@ static int advertiser_start_handler(ldmsd_req_ctxt_t reqc)
 {
 	int rc = 0;
 	ldmsd_prdcr_t prdcr;
+	char *ref_name = "find";
 	char *name = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_NAME);
 
+	if (!name) {
+		reqc->errcode = EINVAL;
+		reqc->line_off = snprintf(reqc->line_buf, reqc->line_len,
+				"The attribute 'name' is required.");
+		goto send_reply;
+	}
 	prdcr = ldmsd_prdcr_find(name);
 	if (!prdcr) {
 		prdcr = __prdcr_add_handler(reqc, "advertiser_start", "advertiser");
@@ -11859,13 +12220,14 @@ static int advertiser_start_handler(ldmsd_req_ctxt_t reqc)
 			 */
 			goto send_reply;
 		}
-	} else {
-		ldmsd_prdcr_put(prdcr, "find");
+		ref_name = "create";
 	}
 
 	rc = __prdcr_start_handler(reqc, "advertiser_start", "advertiser");
 	if (CONFIG_PLAYBACK_ENABLED(DLOG_CFGOK)) {
 		if (!rc && !reqc->errcode) {
+			/* See prdcr_add_handler(). */
+			ldmsd_prdcr_lock(prdcr);
 			__dlog(DLOG_CFGOK, "advertiser_start "
 				"name=%s xprt=%s host=%s port=%u "
 				"reconnect=%ld auth=%s uid=%d gid=%d perm=%o\n",
@@ -11873,11 +12235,14 @@ static int advertiser_start_handler(ldmsd_req_ctxt_t reqc)
 				prdcr->port_no, prdcr->conn_intrvl_us, prdcr->conn_auth_dom_name,
 				(int)prdcr->obj.uid, (int)prdcr->obj.gid,
 				(unsigned)prdcr->obj.perm);
+			ldmsd_prdcr_unlock(prdcr);
 		}
 	}
+	ldmsd_prdcr_put(prdcr, ref_name);
 
 send_reply:
 	ldmsd_send_req_response(reqc, reqc->line_buf);
+	free(name);
 	return rc;
 }
 

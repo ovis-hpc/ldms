@@ -419,6 +419,7 @@ int find_least_busy_thread()
 	struct ovis_scheduler_thrstats *stat;
 	double best = 100;
 	double active_pc;
+	int cnt;
 
 	clock_gettime(CLOCK_REALTIME, &now);
 
@@ -437,10 +438,16 @@ int find_least_busy_thread()
 		} else {
 			active_pc = 1.0 * stat->stats.active_tot / stat->stats.dur_tot;
 		}
-		if (active_pc < best || (active_pc == best && ev_count[i] < count)) {
+		/*
+		 * get_ovis_scheduler() and release_ovis_scheduler() update
+		 * ev_count[] atomically without a lock; read it atomically too.
+		 * The choice is a heuristic, so a stale value is fine.
+		 */
+		cnt = __atomic_load_n(&ev_count[i], __ATOMIC_RELAXED);
+		if (active_pc < best || (active_pc == best && cnt < count)) {
 			idx = i;
 			best = active_pc;
-			count = ev_count[i];
+			count = cnt;
 		}
 		ovis_scheduler_thrstats_free(stat);
 	}
@@ -503,10 +510,58 @@ err:
 	return NULL;
 }
 
+/*
+ * A sampler collected by __xthrstat_samplers_get(), with a "thrstat"
+ * reference.
+ */
+struct __xthrstat_samp {
+	LIST_ENTRY(__xthrstat_samp) entry;
+	ldmsd_cfgobj_sampler_t samp;
+};
+LIST_HEAD(__xthrstat_samp_list, __xthrstat_samp);
+
+/*
+ * Collect the samplers, each with a "thrstat" reference, so that their
+ * xthread schedulers can be read with only the sampler lock held.
+ *
+ * samp->os and samp->use_xthread are protected by the sampler lock, and
+ * the sampler lock may not be taken under the SAMPLER tree lock: plugin
+ * config() and sample() run with the sampler locked and register sets,
+ * which takes the tree lock.
+ */
+static int __xthrstat_samplers_get(struct __xthrstat_samp_list *lh)
+{
+	ldmsd_cfgobj_sampler_t samp;
+	struct __xthrstat_samp *xs;
+
+	LIST_INIT(lh);
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_SAMPLER);
+	for (samp = ldmsd_sampler_first(); samp; samp = ldmsd_sampler_next(samp)) {
+		xs = calloc(1, sizeof(*xs));
+		if (!xs) {
+			ldmsd_sampler_put(samp, "iter");
+			ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
+			return ENOMEM;
+		}
+		xs->samp = ldmsd_sampler_get(samp, "thrstat");
+		LIST_INSERT_HEAD(lh, xs, entry);
+	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
+	return 0;
+}
+
+static void __xthrstat_samplers_put(struct __xthrstat_samp_list *lh)
+{
+	struct __xthrstat_samp *xs;
+	while ((xs = LIST_FIRST(lh))) {
+		LIST_REMOVE(xs, entry);
+		ldmsd_sampler_put(xs->samp, "thrstat");
+		free(xs);
+	}
+}
+
 struct ldmsd_worker_thrstat_result *ldmsd_xthrstat_get(uint64_t interval_s)
 {
-	/* TODO locks / race ... */
-	errno = ENOSYS;
 	struct ldmsd_worker_thrstat_result *ret;
 	ldmsd_cfgobj_sampler_t samp;
 	int count;
@@ -515,32 +570,43 @@ struct ldmsd_worker_thrstat_result *ldmsd_xthrstat_get(uint64_t interval_s)
 		struct ovis_scheduler_thrstats *stat;
 	} *se;
 	LIST_HEAD(, __thrstat_ent) lh = LIST_HEAD_INITIALIZER(lh);
+	struct __xthrstat_samp_list samps;
+	struct __xthrstat_samp *xs;
 	struct timespec now;
 
 	count = 0;
 	clock_gettime(CLOCK_REALTIME, &now);
 
-	for (samp = ldmsd_sampler_first(); samp; samp = ldmsd_sampler_next(samp)) {
-		if (!samp->os || !samp->use_xthread)
+	if (__xthrstat_samplers_get(&samps))
+		goto err;
+	LIST_FOREACH(xs, &samps, entry) {
+		samp = xs->samp;
+		ldmsd_sampler_lock(samp);
+		if (!samp->os || !samp->use_xthread) {
+			ldmsd_sampler_unlock(samp);
 			continue;
+		}
 		se = calloc(1, sizeof(*se));
+		if (se)
+			se->stat = ovis_scheduler_thrstats_get(samp->os, &now, interval_s);
+		ldmsd_sampler_unlock(samp);
 		if (!se)
-			goto err1;
-		se->stat = ovis_scheduler_thrstats_get(samp->os, &now, interval_s);
+			goto err;
 		if (!se->stat) {
 			free(se);
-			goto err1;
+			goto err;
 		}
 		LIST_INSERT_HEAD(&lh, se, entry);
 		count++;
 	}
+	__xthrstat_samplers_put(&samps);
 	if (!count) {
 		errno = ENOENT;
 		return NULL;
 	}
 	ret = malloc(sizeof(*ret) + sizeof(ret->entries[0])*count);
 	if (!ret)
-		goto err1;
+		goto err;
 	ret->count = 0;
 	while ((se = LIST_FIRST(&lh))) {
 		LIST_REMOVE(se, entry);
@@ -549,12 +615,14 @@ struct ldmsd_worker_thrstat_result *ldmsd_xthrstat_get(uint64_t interval_s)
 	}
 	assert(ret->count == count);
 	return ret;
- err1:
+ err:
+	__xthrstat_samplers_put(&samps);
 	while ((se = LIST_FIRST(&lh))) {
 		LIST_REMOVE(se, entry);
 		ovis_scheduler_thrstats_free(se->stat);
 		free(se);
 	}
+	errno = ENOMEM;
 	return NULL;
 }
 
@@ -569,12 +637,20 @@ void ldmsd_worker_thrstats_reset(struct timespec *now)
 
 void ldmsd_xthrstat_reset(struct timespec *now)
 {
+	struct __xthrstat_samp_list samps;
+	struct __xthrstat_samp *xs;
 	ldmsd_cfgobj_sampler_t samp;
-	for (samp = ldmsd_sampler_first(); samp; samp = ldmsd_sampler_next(samp)) {
-		if (!samp->os || !samp->use_xthread)
-			continue;
-		ovis_scheduler_thrstats_reset(samp->os, now);
+
+	/* On ENOMEM, reset the samplers that were collected. */
+	(void)__xthrstat_samplers_get(&samps);
+	LIST_FOREACH(xs, &samps, entry) {
+		samp = xs->samp;
+		ldmsd_sampler_lock(samp);
+		if (samp->os && samp->use_xthread)
+			ovis_scheduler_thrstats_reset(samp->os, now);
+		ldmsd_sampler_unlock(samp);
 	}
+	__xthrstat_samplers_put(&samps);
 }
 
 void kpublish(int map_fd, int set_no, int set_size, char *set_name)
@@ -673,23 +749,34 @@ int publish_kernel(const char *setfile)
 	return 0;
 }
 
+/*
+ * Called from plugin_sampler_cb() when sample() fails. Only unschedule
+ * the event: this runs on the scheduler thread, which cannot join an
+ * exclusive thread. The sampler stays RUNNING, so ldmsd_sampler_stop()
+ * still releases the scheduler and the "start" reference.
+ */
 static void stop_sampler(ldmsd_cfgobj_sampler_t samp)
 {
 	ovis_scheduler_event_del(samp->os, &samp->oev);
-	release_ovis_scheduler(samp->thread_id);
-	samp->os = NULL;
-	samp->thread_id = -1;
-	ldmsd_cfgobj_put(&samp->cfg, "start");
 }
 
+/*
+ * The sampler's "start" reference keeps samp alive here: it is not put
+ * until this callback can no longer run (see ldmsd_sampler_stop()).
+ */
 void plugin_sampler_cb(ovis_event_t oev)
 {
 	ldmsd_cfgobj_sampler_t samp = oev->param.ctxt;
-	ldmsd_cfgobj_get(&samp->cfg, "cb");
 	ldmsd_cfgobj_lock(&samp->cfg);
 	assert(samp->cfg.type == LDMSD_CFGOBJ_SAMPLER);
 	assert(samp->api->base.type == LDMSD_PLUGIN_SAMPLER);
 	int rc = 0;
+	/*
+	 * The event may have been dispatched just before the sampler
+	 * was stopped; only sample a running plugin.
+	 */
+	if (samp->state != LDMSD_SAMP_STATE_RUNNING)
+		goto out;
 	if (samp->api->sample)
 		rc = samp->api->sample((ldmsd_plug_handle_t)samp);
 	if (rc) {
@@ -703,8 +790,8 @@ void plugin_sampler_cb(ovis_event_t oev)
 			"the plug-in.\n", samp->cfg.name);
 		stop_sampler(samp);
 	}
+out:
 	ldmsd_cfgobj_unlock(&samp->cfg);
-	ldmsd_cfgobj_put(&samp->cfg, "cb");
 }
 
 int ldmsd_set_register(ldms_set_t set, const char *cfg_name)
@@ -1068,7 +1155,8 @@ int ldmsd_sampler_start(const char *cfg_name, const char *interval, const char *
 		return ENOENT;
 
 	ldmsd_sampler_lock(samp);
-	if (samp->state == LDMSD_SAMP_STATE_RUNNING) {
+	if (samp->state == LDMSD_SAMP_STATE_RUNNING ||
+	    samp->state == LDMSD_SAMP_STATE_STOPPING) {
 		rc = EBUSY;
 		goto out;
 	} else if (samp->state != LDMSD_SAMP_STATE_CONFIGURED) {
@@ -1137,8 +1225,11 @@ int ldmsd_sampler_start(const char *cfg_name, const char *interval, const char *
 		}
 	}
 	samp->state = LDMSD_SAMP_STATE_RUNNING;
+	/*
+	 * Held while plugin_sampler_cb() may run; put in stop_sampler()
+	 * or ldmsd_sampler_stop().
+	 */
 	ldmsd_sampler_get(samp, "start");
-	/* this ref will be put down in ldmsd_stop_sampler() */
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&samp->cfg.ref, samp->cfg.name, stderr);
 #endif
@@ -1152,6 +1243,7 @@ out:
 struct oneshot {
 	ldmsd_cfgobj_sampler_t samp;
 	ovis_scheduler_t os;
+	int thread_id; /* scheduler index returned by get_ovis_scheduler() */
 	struct ovis_event_s oev;
 };
 
@@ -1161,9 +1253,14 @@ void oneshot_sample_cb(ovis_event_t ev)
 	ldmsd_cfgobj_sampler_t samp = os->samp;
 	ovis_scheduler_event_del(os->os, ev);
 	ldmsd_sampler_lock(samp);
-	if (samp->api->sample)
+	/*
+	 * The "oneshot" reference keeps the sampler (and so the plugin
+	 * library) alive, but the plugin may have been stopped or be
+	 * terminating; only sample a running plugin.
+	 */
+	if (samp->state == LDMSD_SAMP_STATE_RUNNING && samp->api->sample)
 		samp->api->sample((ldmsd_plug_handle_t)samp);
-	release_ovis_scheduler(samp->thread_id);
+	release_ovis_scheduler(os->thread_id);
 	free(os);
 	ldmsd_sampler_unlock(samp);
 	ldmsd_sampler_put(samp, "oneshot");
@@ -1211,23 +1308,39 @@ int ldmsd_oneshot_sample(const char *cfg_name, const char *ts,
 
 	ldmsd_sampler_lock(samp);
 	ossample->samp = samp;
-	if (samp->thread_id < 0) {
+	if (samp->state != LDMSD_SAMP_STATE_RUNNING) {
 		snprintf(errstr, errlen,
 			"Sampler '%s' not started yet.",
 			cfg_name);
 		rc = EPERM;
 		goto err;
 	}
-	ossample->os = get_ovis_scheduler(samp->thread_id);
+	/*
+	 * An exclusive-thread sampler has no shared scheduler, and its own
+	 * scheduler is terminated by "stop" without dispatching pending
+	 * events, which would leak this event and its "oneshot" reference.
+	 * Use a shared scheduler instead; oneshot_sample_cb() takes the
+	 * sampler lock, so it does not overlap the periodic sample.
+	 */
+	if (samp->use_xthread)
+		ossample->thread_id = find_least_busy_thread();
+	else
+		ossample->thread_id = samp->thread_id;
+	ossample->os = get_ovis_scheduler(ossample->thread_id);
 	OVIS_EVENT_INIT(&ossample->oev);
 	ossample->oev.param.type = OVIS_EVENT_TIMEOUT;
 	ossample->oev.param.ctxt = ossample;
 	ossample->oev.param.cb_fn = oneshot_sample_cb;
 	ossample->oev.param.timeout = tv;
 
+	/* put down in oneshot_sample_cb() */
+	ldmsd_sampler_get(samp, "oneshot");
 	rc = ovis_scheduler_event_add(ossample->os, &ossample->oev);
-	if (rc)
+	if (rc) {
+		ldmsd_sampler_put(samp, "oneshot");
+		release_ovis_scheduler(ossample->thread_id);
 		goto err;
+	}
 	goto out;
 err:
 	free(ossample);
@@ -1236,6 +1349,57 @@ out:
 put:
 	ldmsd_sampler_find_put(samp);
 	return rc;
+}
+
+struct sampler_start_put {
+	ldmsd_cfgobj_sampler_t samp;
+	struct ovis_event_s oev;
+};
+
+static void sampler_start_put_cb(ovis_event_t ev)
+{
+	struct sampler_start_put *sp = ev->param.ctxt;
+	ldmsd_sampler_put(sp->samp, "start");
+	free(sp);
+}
+
+/*
+ * ovis_scheduler_event_del() does not wait for a callback that the
+ * scheduler has already dispatched, so plugin_sampler_cb() may still be
+ * about to run on the shared scheduler 'os'. A scheduler runs its
+ * callbacks one at a time, so put the "start" reference from an
+ * immediate event on the same scheduler; it runs after any such
+ * callback has returned.
+ *
+ * If the event cannot be scheduled the reference is leaked rather than
+ * risk freeing the sampler under a running callback.
+ */
+static void sampler_start_put_deferred(ldmsd_cfgobj_sampler_t samp,
+				       ovis_scheduler_t os)
+{
+	struct sampler_start_put *sp;
+	int rc;
+
+	sp = calloc(1, sizeof(*sp));
+	if (!sp) {
+		rc = ENOMEM;
+		goto err;
+	}
+	sp->samp = samp;
+	OVIS_EVENT_INIT(&sp->oev);
+	sp->oev.param.type = OVIS_EVENT_ONESHOT;
+	sp->oev.param.ctxt = sp;
+	sp->oev.param.cb_fn = sampler_start_put_cb;
+	rc = ovis_scheduler_event_add(os, &sp->oev);
+	if (rc) {
+		free(sp);
+		goto err;
+	}
+	return;
+err:
+	ovis_log(sampler_log, OVIS_LERROR,
+		 "'%s': error %d releasing the sampler; it will not be "
+		 "freed.\n", samp->cfg.name, rc);
 }
 
 /*
@@ -1258,13 +1422,37 @@ int ldmsd_sampler_stop(const char *cfg_name)
 	if (samp->os) {
 		ovis_scheduler_event_del(samp->os, &samp->oev);
 		if (samp->use_xthread) {
-			ldmsd_sampler_xthread_delete(samp);
+			ovis_scheduler_t os = samp->os;
+			pthread_t xthread = samp->xthread;
+			/*
+			 * The exclusive thread may be in plugin_sampler_cb(),
+			 * waiting for the sampler lock, so join it without the
+			 * lock. STOPPING keeps start, config, term, and oneshot
+			 * away meanwhile, and makes the callback skip sampling.
+			 * Detach the scheduler first so that thread_stats does
+			 * not read it.
+			 */
+			samp->state = LDMSD_SAMP_STATE_STOPPING;
+			samp->os = NULL;
+			bzero(&samp->xthread, sizeof(samp->xthread));
+			ldmsd_sampler_unlock(samp);
+
+			ovis_scheduler_term(os);
+			pthread_join(xthread, NULL);
+			ovis_scheduler_free(os);
+
+			ldmsd_sampler_lock(samp);
+			samp->state = LDMSD_SAMP_STATE_CONFIGURED;
+			ldmsd_sampler_unlock(samp);
+			/* The joined thread cannot be running a callback */
+			ldmsd_sampler_put(samp, "start");
+			goto put;
 		} else {
+			sampler_start_put_deferred(samp, samp->os);
 			samp->os = NULL;
 			release_ovis_scheduler(samp->thread_id);
 			samp->thread_id = -1;
 		}
-		ldmsd_sampler_put(samp, "start");
 	}
 	samp->state = LDMSD_SAMP_STATE_CONFIGURED;
 #ifdef _CFG_REF_DUMP_
@@ -1272,6 +1460,7 @@ int ldmsd_sampler_stop(const char *cfg_name)
 #endif
 out:
 	ldmsd_sampler_unlock(samp);
+put:
 	ldmsd_sampler_find_put(samp);
 	return rc;
 }
@@ -1587,8 +1776,10 @@ static int __create_default_auth()
 	int rc = 0;
 
 	auth_dom = ldmsd_auth_find(DEFAULT_AUTH);
-	if (auth_dom)
+	if (auth_dom) {
+		ldmsd_cfgobj_put(&auth_dom->obj, "find");
 		return 0;
+	}
 
 	auth_dom = ldmsd_auth_new_with_auth(DEFAULT_AUTH, auth_name, auth_opt,
 					geteuid(), getegid(), 0600);
@@ -2347,14 +2538,22 @@ int main(int argc, char *argv[])
 
 	is_ldmsd_initialized = 1;
 
-	/* Start listening on ports */
+	/*
+	 * Start listening on ports. Nothing else runs yet, but take the tree
+	 * lock for iteration like everywhere else.
+	 */
 	ldmsd_listen_t listen;
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_LISTEN);
 	for (listen = (ldmsd_listen_t)ldmsd_cfgobj_first(LDMSD_CFGOBJ_LISTEN);
 		listen; listen = (ldmsd_listen_t)ldmsd_cfgobj_next(&listen->obj)) {
 		ret = ldmsd_listen_start(listen);
-		if (ret)
+		if (ret) {
+			ldmsd_cfgobj_put(&listen->obj, "iter");
+			ldmsd_cfg_unlock(LDMSD_CFGOBJ_LISTEN);
 			cleanup(7, "error listening on transport");
+		}
 	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_LISTEN);
 
 	/* Process configuration files */
 	int has_config_file = 0;
@@ -2425,7 +2624,11 @@ int main(int argc, char *argv[])
 
 	/* Check for at least a listening port */
 	struct ldmsd_listen *_listen;
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_LISTEN);
 	_listen = (ldmsd_listen_t) ldmsd_cfgobj_first(LDMSD_CFGOBJ_LISTEN);
+	if (_listen)
+		ldmsd_cfgobj_put(&_listen->obj, "iter");
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_LISTEN);
 	if (!_listen && !has_config_file) {
 		ovis_log(NULL, OVIS_LCRITICAL,
 			"A config file (-c) or listening port (-x) is required."

@@ -96,6 +96,12 @@ void ldmsd_strgp___del(ldmsd_cfgobj_t obj)
 	if (strgp->decomp_path)
 		free(strgp->decomp_path);
 	free(strgp->digest);
+	if (strgp->decomp)
+		strgp->decomp->release_decomp(strgp);
+	if (strgp->store)
+		ldmsd_store_put(strgp->store, "strgp");
+	ovis_histogram_destroy(&strgp->hist_store_time);
+	pthread_rwlock_destroy(&strgp->store_lock);
 	ldmsd_cfgobj___del(obj);
 }
 
@@ -183,6 +189,7 @@ extern struct store_event_ctxt *store_event_ctxt_new(ldmsd_strgp_ref_t strgp_ref
 );
 
 extern int store_event_post(struct store_event_ctxt *ctxt);
+extern void store_event_ctxt_free(struct store_event_ctxt *ctxt);
 
 void ldmsd_strgp_ref_stats_init(ldmsd_strgp_ref_t strgp_ref, struct timespec *ts)
 {
@@ -269,11 +276,18 @@ static void strgp_update_fn(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set, ldms
 	}
 
 	rc = store_event_post(event_ctxt);
-	if (rc)
+	if (rc) {
+		/* Releases the rows and the references the context holds. */
+		store_event_ctxt_free(event_ctxt);
+		free(row_list);
+		row_list = NULL;
 		goto err;
+	}
 	return;
 
 err:
+	if (row_list && strgp->decomp)
+		strgp->decomp->release_rows(strgp, row_list);
 	free(row_list);
 
 	clock_gettime(CLOCK_REALTIME, &end);
@@ -298,6 +312,17 @@ ldmsd_strgp_new_with_auth(const char *name, uid_t uid, gid_t gid, int perm)
 		return NULL;
 
 	ovis_histogram_init(&strgp->hist_store_time, 0, 200, OVIS_HISTOGRAM_SCALE_LOG);
+	/*
+	 * Prefer the writer so that a steady stream of store events cannot
+	 * hold off strgp_close() indefinitely. Workers never take store_lock
+	 * recursively, so this cannot deadlock.
+	 */
+	pthread_rwlockattr_t rwattr;
+	pthread_rwlockattr_init(&rwattr);
+	pthread_rwlockattr_setkind_np(&rwattr,
+			PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
+	pthread_rwlock_init(&strgp->store_lock, &rwattr);
+	pthread_rwlockattr_destroy(&rwattr);
 	strgp->state = LDMSD_STRGP_STATE_STOPPED;
 	strgp->flush_interval.tv_sec = 0;
 	strgp->flush_interval.tv_nsec = 0;
@@ -307,6 +332,8 @@ ldmsd_strgp_new_with_auth(const char *name, uid_t uid, gid_t gid, int perm)
 	LIST_INIT(&strgp->prdcr_list);
 	TAILQ_INIT(&strgp->metric_list);
 	ldmsd_task_init(&strgp->task);
+	/* See ldmsd_prdcr_new_with_auth(). */
+	ldmsd_strgp_get(strgp, "create");
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&strgp->obj.ref, strgp->obj.name, stderr);
 #endif
@@ -546,9 +573,47 @@ out_1:
 static ldmsd_strgp_ref_t strgp_ref_new(ldmsd_strgp_t strgp)
 {
 	ldmsd_strgp_ref_t ref = calloc(1, sizeof *ref);
-	if (ref)
+	if (ref) {
 		ref->strgp = ldmsd_strgp_get(strgp, "prdset_strgp_ref");
+		ref->ref_count = 1; /* the prd_set->strgp_list entry */
+	}
 	return ref;
+}
+
+void ldmsd_strgp_ref_get(ldmsd_strgp_ref_t ref)
+{
+	__sync_fetch_and_add(&ref->ref_count, 1);
+}
+
+void ldmsd_strgp_ref_put(ldmsd_strgp_ref_t ref)
+{
+	if (__sync_sub_and_fetch(&ref->ref_count, 1))
+		return;
+	ldmsd_strgp_put(ref->strgp, "prdset_strgp_ref");
+	free(ref);
+}
+
+/*
+ * Remove \p ref from its producer set's strgp_list and put back the
+ * list's reference and the strgp user.
+ *
+ * Must be called with the producer set lock held. The strgp lock may or
+ * may not be held: ldmsd_cfgobj_user_put() takes no lock.
+ */
+void ldmsd_strgp_ref_unlink(ldmsd_strgp_ref_t ref)
+{
+	ldmsd_strgp_t strgp = ref->strgp;
+
+	LIST_REMOVE(ref, entry);
+	if (ref->decomp_ctxt && strgp->decomp &&
+			strgp->decomp->decomp_ctxt_release)
+		strgp->decomp->decomp_ctxt_release(strgp, &ref->decomp_ctxt);
+	/*
+	 * Once no producer set lists the strgp, it is no longer in use;
+	 * queued store events still hold the strgp_ref and so the strgp.
+	 */
+	ldmsd_cfgobj_user_put(&strgp->obj, "prdset_user");
+	ldmsd_strgp_ref_put(ref);
 }
 
 static ldmsd_strgp_ref_t strgp_ref_find(ldmsd_prdcr_set_t prd_set, ldmsd_strgp_t strgp)
@@ -561,8 +626,18 @@ static ldmsd_strgp_ref_t strgp_ref_find(ldmsd_prdcr_set_t prd_set, ldmsd_strgp_t
 	return NULL;
 }
 
+/*
+ * Close the store handles. Must be called with the strgp lock held.
+ *
+ * Waits for the storage workers that are in the store plugin for this
+ * strgp, and makes the workers drop the store events that are still
+ * queued (see storage_worker_actor()). Those events still hold strgp
+ * references, so the strgp itself stays allocated.
+ */
 static void strgp_close(ldmsd_strgp_t strgp)
 {
+	pthread_rwlock_wrlock(&strgp->store_lock);
+	strgp->store_gen++;
 	if (strgp->store) {
 		if (strgp->store_handle)
 			ldmsd_store_close(strgp->store, strgp->store_handle);
@@ -571,6 +646,14 @@ static void strgp_close(ldmsd_strgp_t strgp)
 	}
 	strgp->store_handle = NULL;
 	strgp->next_store_handle = NULL;
+	/*
+	 * strgp_open() builds a new metric array on the next open. Free it
+	 * here, under store_lock: storage workers pass it to store().
+	 */
+	free(strgp->metric_arry);
+	strgp->metric_arry = NULL;
+	strgp->metric_count = 0;
+	pthread_rwlock_unlock(&strgp->store_lock);
 }
 
 static int strgp_open(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set)
@@ -658,7 +741,13 @@ err:
 	return rc;
 }
 
-/** Must be called with the producer set lock and the strgp config lock held and in this order*/
+/**
+ * Apply the strgp's state to \p prd_set: link the strgp to the producer set
+ * if it is starting or running, and unlink it if it is stopping or stopped.
+ *
+ * Must be called with the producer set lock and the strgp lock held, in
+ * this order.
+ */
 int ldmsd_strgp_update_prdcr_set(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set)
 {
 	int rc = 0;
@@ -677,14 +766,12 @@ int ldmsd_strgp_update_prdcr_set(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set)
 	ref = strgp_ref_find(prd_set, strgp);
 	switch (strgp->state) {
 	case LDMSD_STRGP_STATE_STOPPED:
-		if (ref) {
-			LIST_REMOVE(ref, entry);
-			ldmsd_strgp_put(ref->strgp, "prdset_strgp_ref");
-			ref->strgp = NULL;
-			free(ref);
-		}
+	case LDMSD_STRGP_STATE_STOPPING:
+		if (ref)
+			ldmsd_strgp_ref_unlink(ref);
 		break;
 	case LDMSD_STRGP_STATE_RUNNING:
+	case LDMSD_STRGP_STATE_STARTING:
 		rc = EEXIST;
 		if (ref)
 			/* strgp has already been initialized for this producer set */
@@ -714,8 +801,18 @@ int ldmsd_strgp_update_prdcr_set(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set)
 		ref = strgp_ref_new(strgp);
 		if (!ref)
 			break;
+		/*
+		 * Each producer set the strgp is applied to is a user. We
+		 * hold the strgp lock and the strgp is RUNNING or STARTING,
+		 * and delete requires STOPPED under the same lock, so this
+		 * cannot fail with ENOENT; check anyway.
+		 */
+		rc = __ldmsd_cfgobj_user_get_locked(&strgp->obj, "prdset_user");
+		if (rc) {
+			ldmsd_strgp_ref_put(ref);
+			break;
+		}
 		LIST_INSERT_HEAD(&prd_set->strgp_list, ref, entry);
-		__atomic_fetch_add(&strgp->prdset_cnt, 1, __ATOMIC_SEQ_CST);
 		rc = 0;
 		break;
 	default:
@@ -752,6 +849,17 @@ void ldmsd_strgp_update(ldmsd_prdcr_set_t prd_set)
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
 }
 
+/*
+ * Lock order: PRDCR tree -> producer -> producer set -> STRGP tree -> strgp.
+ *
+ * Start and stop change the state under the strgp lock, then apply it to
+ * the producer sets with ldmsd_prdcr_update() without the strgp lock, and
+ * finally settle the state. The transitional STARTING/STOPPING state keeps
+ * other start, stop, and delete requests out meanwhile.
+ *
+ * The caller must not hold the STRGP tree lock, the producer locks, or
+ * the producer set locks.
+ */
 int __ldmsd_strgp_start(ldmsd_strgp_t strgp, ldmsd_sec_ctxt_t ctxt)
 {
 	int rc;
@@ -760,15 +868,25 @@ int __ldmsd_strgp_start(ldmsd_strgp_t strgp, ldmsd_sec_ctxt_t ctxt)
 	if (rc) {
 		goto out;
 	}
+	/* The caller may have found the strgp before it was deleted. */
+	if (ldmsd_cfgobj_is_deleted(&strgp->obj)) {
+		rc = ENOENT;
+		goto out;
+	}
 	if (strgp->state != LDMSD_STRGP_STATE_STOPPED) {
 		rc = EBUSY;
 		goto out;
 	}
-	strgp->state = LDMSD_STRGP_STATE_RUNNING;
+	strgp->state = LDMSD_STRGP_STATE_STARTING;
 	clock_gettime(CLOCK_REALTIME, &strgp->last_flush);
 	strgp->obj.perm |= LDMSD_PERM_DSTART;
+	ldmsd_strgp_unlock(strgp);
+
 	/* Update all the producers of our changed state */
 	ldmsd_prdcr_update(strgp);
+
+	ldmsd_strgp_lock(strgp);
+	strgp->state = LDMSD_STRGP_STATE_RUNNING;
 out:
 	ldmsd_strgp_unlock(strgp);
 	return rc;
@@ -799,10 +917,21 @@ int __ldmsd_strgp_stop(ldmsd_strgp_t strgp, ldmsd_sec_ctxt_t ctxt)
 		goto out;
 	}
 	ldmsd_task_stop(&strgp->task);
+	/*
+	 * Store nothing from here on: strgp_update_fn() requires RUNNING,
+	 * and strgp_close() waits for the storage workers that are using
+	 * the handles and makes them drop the queued events.
+	 */
+	strgp->state = LDMSD_STRGP_STATE_STOPPING;
 	strgp_close(strgp);
-	strgp->state = LDMSD_STRGP_STATE_STOPPED;
 	strgp->obj.perm &= ~LDMSD_PERM_DSTART;
+	ldmsd_strgp_unlock(strgp);
+
+	/* Unlink the strgp from the producer sets (see __ldmsd_strgp_start()) */
 	ldmsd_prdcr_update(strgp);
+
+	ldmsd_strgp_lock(strgp);
+	strgp->state = LDMSD_STRGP_STATE_STOPPED;
 out:
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&strgp->obj.ref, strgp->obj.name, stderr);
@@ -822,7 +951,6 @@ int ldmsd_strgp_stop(const char *strgp_name, ldmsd_sec_ctxt_t ctxt)
 	return rc;
 }
 
-extern struct rbt *cfgobj_trees[];
 ldmsd_cfgobj_t __cfgobj_find(const char *name, ldmsd_cfgobj_type_t type);
 
 int ldmsd_strgp_del(const char *strgp_name, ldmsd_sec_ctxt_t ctxt)
@@ -844,26 +972,27 @@ int ldmsd_strgp_del(const char *strgp_name, ldmsd_sec_ctxt_t ctxt)
 		rc = EBUSY;
 		goto out_1;
 	}
-	/*
-	 * Check that we only have 'find', 'cfgobj_tree', and 'init'
-	 * references remaining.
-	 */
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&strgp->obj.ref, strgp->obj.name, stderr);
 #endif
-	if (ldmsd_cfgobj_refcount(&strgp->obj) > 3) {
-		rc = EBUSY;
+	/*
+	 * Refuse while a producer set still lists the strgp. Queued store
+	 * events hold references; the strgp is freed when the last one is
+	 * put.
+	 */
+	rc = ldmsd_cfgobj_unpublish(&strgp->obj);
+	if (rc)
 		goto out_1;
-	}
+	/*
+	 * Unlink from the store now so that the store can be termed, but
+	 * keep the "strgp" store reference and the decomposition until
+	 * ldmsd_strgp___del(): queued store events may still use them.
+	 */
 	if (strgp->store) {
 		ldmsd_cfgobj_lock(&strgp->store->cfg);
 		LIST_REMOVE(strgp, store_entry);
 		ldmsd_cfgobj_unlock(&strgp->store->cfg);
-		ldmsd_store_put(strgp->store, "strgp");
 	}
-	if (strgp->decomp)
-		strgp->decomp->release_decomp(strgp);
-	rbt_del(cfgobj_trees[LDMSD_CFGOBJ_STRGP], &strgp->obj.rbn);
 	ldmsd_cfgobj_put(&strgp->obj, "cfgobj_tree"); /* tree reference */
 	ldmsd_cfgobj_put(&strgp->obj, "init");	      /* create reference */
 out_1:
@@ -876,17 +1005,18 @@ out_0:
 
 void ldmsd_strgp_close()
 {
-	ldmsd_strgp_t strgp = ldmsd_strgp_first();
-	while (strgp) {
+	ldmsd_strgp_t strgp;
+
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_STRGP);
+	for (strgp = ldmsd_strgp_first(); strgp;
+			strgp = ldmsd_strgp_next(strgp)) {
 		ldmsd_strgp_lock(strgp);
-		if (strgp->state != LDMSD_STRGP_STATE_RUNNING) {
-			goto next;
+		if (strgp->state == LDMSD_STRGP_STATE_RUNNING) {
+			ldmsd_task_stop(&strgp->task);
+			strgp_close(strgp);
+			strgp->state = LDMSD_STRGP_STATE_STOPPED;
 		}
-		ldmsd_task_stop(&strgp->task);
-		strgp_close(strgp);
-		strgp->state = LDMSD_STRGP_STATE_STOPPED;
 		ldmsd_strgp_unlock(strgp);
-next:
-		strgp = ldmsd_strgp_next(strgp);
 	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
 }

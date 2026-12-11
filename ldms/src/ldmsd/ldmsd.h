@@ -213,6 +213,21 @@ typedef struct ldmsd_cfgobj {
 	int perm;
 	char *avl_str;
 	char *kvl_str;
+	/*
+	 * The number of configuration links that depend on this object,
+	 * e.g. an updater's producer list entry. Unlike the reference
+	 * count, this does not count transient references (lookups,
+	 * iteration, status requests), so it says whether the object is
+	 * in use. See ldmsd_cfgobj_user_get().
+	 */
+	int users;
+	/*
+	 * Set when the object is removed from its tree. Protected by the
+	 * object lock; it never goes back to 0. A holder of a transient
+	 * reference may still have the object, but must not start it or
+	 * link it into the configuration. See ldmsd_cfgobj_unpublish().
+	 */
+	int deleted;
 } *ldmsd_cfgobj_t;
 
 typedef struct ldmsd_prdcr_stream_s {
@@ -376,8 +391,17 @@ struct store_stages_stats {
 	struct ldmsd_stat commit_stat; /* Time spent in writing, sending, committing to storage */
 };
 
+/*
+ * A storage policy applied to a producer set, on prd_set->strgp_list.
+ *
+ * ref_count: one reference for the list entry and one for each queued
+ * store event, so the stats a storage worker updates stay valid after
+ * the entry is unlinked. The "prdset_strgp_ref" reference on the strgp
+ * is put back when the last reference is put.
+ */
 typedef struct ldmsd_strgp_ref {
 	ldmsd_strgp_t strgp;
+	int ref_count;
 	void *decomp_ctxt;
 	struct ldmsd_stat store_stat; /* Statistics of total store duration */
 	struct store_stages_stats store_stages_stat; /* Statistics of store stages */
@@ -702,9 +726,32 @@ struct ldmsd_strgp {
 	ldmsd_store_handle_t store_handle;
 	ldmsd_store_handle_t next_store_handle;
 
+	/*
+	 * Storage workers call the store plugin without the strgp lock.
+	 * They hold store_lock while they do (for writing for a decomposition
+	 * commit(), which modifies store_handle), and closing the
+	 * store handles (strgp_close()) takes it for writing, so the
+	 * handles are not closed under a worker. store_gen is incremented
+	 * on every close; a store event remembers the value it was queued
+	 * with, and the worker drops it if the store has been closed since.
+	 * store_gen is written with both the strgp lock and store_lock (for
+	 * writing) held.
+	 */
+	pthread_rwlock_t store_lock;
+	uint64_t store_gen;
+
+	/*
+	 * STARTING and STOPPING: start or stop is applying the new state to
+	 * the producer sets without the strgp lock (see ldmsd_prdcr_update()).
+	 * Other start, stop, delete, and modify requests get EBUSY meanwhile.
+	 * Producer sets treat STARTING as RUNNING and STOPPING as STOPPED,
+	 * but data is stored only while RUNNING.
+	 */
 	enum ldmsd_strgp_state {
 		LDMSD_STRGP_STATE_STOPPED,
-		LDMSD_STRGP_STATE_RUNNING
+		LDMSD_STRGP_STATE_RUNNING,
+		LDMSD_STRGP_STATE_STARTING,
+		LDMSD_STRGP_STATE_STOPPING,
 	} state;
 
 	struct ldmsd_task task;	/* rotate open task */
@@ -724,7 +771,6 @@ struct ldmsd_strgp {
 	regex_t schema_regex;
 	char *regex_s;
 
-	int prdset_cnt; /* Number of producer sets strgp stores */
 
 	int row_cache_init;
 	ldmsd_row_cache_t row_cache;
@@ -1094,6 +1140,11 @@ struct ldmsd_cfgobj_sampler {
 		LDMSD_SAMP_STATE_CONFIGURED,
 		LDMSD_SAMP_STATE_RUNNING,
 		LDMSD_SAMP_STATE_TERMINATING,
+		/*
+		 * "stop" is joining the exclusive thread without the sampler
+		 * lock; becomes CONFIGURED when done.
+		 */
+		LDMSD_SAMP_STATE_STOPPING,
 	} state;
 
 	/* Private context pointer, managed by plugin */
@@ -1130,6 +1181,8 @@ ldmsd_cfgobj_sampler_state_str(enum ldmsd_cfgobj_sampler_state state) {
 		return "RUNNING";
 	case LDMSD_SAMP_STATE_TERMINATING:
 		return "TERMINATING";
+	case LDMSD_SAMP_STATE_STOPPING:
+		return "STOPPING";
 	}
 	return "BAD STATE";
 }
@@ -1334,6 +1387,49 @@ ldmsd_cfgobj_t ldmsd_cfgobj_new_with_auth(const char *name,
 		(o); \
 	})
 int ldmsd_cfgobj_refcount(ldmsd_cfgobj_t obj);
+/*
+ * Record that a configuration link depends on \p obj, and take a
+ * reference named \p ref_name for it.
+ *
+ * Returns ENOENT, without taking anything, if \p obj has been deleted.
+ * The check and the increment are done under the object lock, and
+ * ldmsd_cfgobj_unpublish() checks the users and sets the deleted flag
+ * under the same lock, so an object never gains a user after it is
+ * deleted.
+ *
+ * The caller must already hold a reference on \p obj, and must not hold
+ * its lock; use __ldmsd_cfgobj_user_get_locked() if it does.
+ */
+int ldmsd_cfgobj_user_get(ldmsd_cfgobj_t obj, const char *ref_name);
+/* Like ldmsd_cfgobj_user_get(), with the object lock held. */
+int __ldmsd_cfgobj_user_get_locked(ldmsd_cfgobj_t obj, const char *ref_name);
+/*
+ * Undo ldmsd_cfgobj_user_get(); may put the last reference.
+ *
+ * Takes no lock, so it may be called with any lock held, including the
+ * object's own.
+ */
+void ldmsd_cfgobj_user_put(ldmsd_cfgobj_t obj, const char *ref_name);
+/*
+ * Remove \p obj from its tree and mark it deleted, unless it has users.
+ *
+ * Must be called with the type's tree lock and the object lock held.
+ * Returns EBUSY if \p obj has users, ENOENT if it is already being
+ * deleted by ldmsd_cfgobj_rm(), and 0 otherwise. On success, the caller
+ * must put the "cfgobj_tree" reference, and normally "init", after
+ * unlocking.
+ */
+int ldmsd_cfgobj_unpublish(ldmsd_cfgobj_t obj);
+/*
+ * Return non-zero if \p obj has been deleted, i.e. removed from its tree.
+ *
+ * Call with the object locked for an answer that stays valid until it is
+ * unlocked.
+ */
+static inline int ldmsd_cfgobj_is_deleted(ldmsd_cfgobj_t obj)
+{
+	return obj->deleted;
+}
 void ldmsd_cfgobj_put(ldmsd_cfgobj_t obj, const char *ref_name);
 /* On success, the returned object will have a reference set.
    NOTE: The caller must call ldmsd_cfgobj_find_put() to drop the
@@ -1346,7 +1442,13 @@ ldmsd_cfgobj_t ldmsd_cfgobj_first(ldmsd_cfgobj_type_t type);
 ldmsd_cfgobj_t ldmsd_cfgobj_next(ldmsd_cfgobj_t obj);
 int ldmsd_cfgobj_access_check(ldmsd_cfgobj_t obj, int acc, ldmsd_sec_ctxt_t ctxt);
 int ldmsd_cfgobj_add(ldmsd_cfgobj_t obj);
-void ldmsd_cfgobj_rm(ldmsd_cfgobj_t obj);
+int ldmsd_cfgobj_rm(ldmsd_cfgobj_t obj);
+/*
+ * Remove \p obj from its tree and put the "cfgobj_tree" reference, for a
+ * caller that set obj->deleted itself under the object lock (and so owns
+ * the removal). The caller must not hold the tree lock.
+ */
+void __ldmsd_cfgobj_tree_remove(ldmsd_cfgobj_t obj);
 
 /* NOTE: Caller must call ldms_sampler_find_put() to drop reference in returned object. */
 ldmsd_cfgobj_sampler_t ldmsd_sampler_find_get(const char *name);
@@ -1381,6 +1483,13 @@ void ldmsd_store_unlock(ldmsd_cfgobj_store_t store);
 /** Producer configuration object management */
 int ldmsd_prdcr_str2type(const char *type);
 const char *ldmsd_prdcr_type2str(enum ldmsd_prdcr_type type);
+/*
+ * The producer, updater, and strgp constructors return the new object
+ * with a "create" reference that the caller must put with
+ * ldmsd_{prdcr,updtr,strgp}_put(obj, "create"). The object is already
+ * in its tree, so without this reference, a concurrent delete could free
+ * it before the caller is done with it.
+ */
 ldmsd_prdcr_t
 ldmsd_prdcr_new(const char *name, const char *xprt_name,
 		const char *host_name, const unsigned short port_no,
@@ -1552,6 +1661,10 @@ static inline const char *ldmsd_strgp_state_str(enum ldmsd_strgp_state state) {
 		return "STOPPED";
 	case LDMSD_STRGP_STATE_RUNNING:
 		return "RUNNING";
+	case LDMSD_STRGP_STATE_STARTING:
+		return "STARTING";
+	case LDMSD_STRGP_STATE_STOPPING:
+		return "STOPPING";
 	}
 	return "BAD STATE";
 }
@@ -1566,6 +1679,9 @@ int __ldmsd_strgp_stop(ldmsd_strgp_t strgp, ldmsd_sec_ctxt_t ctxt);
 void ldmsd_prdcr_update(ldmsd_strgp_t strgp);
 void ldmsd_strgp_update(ldmsd_prdcr_set_t prd_set);
 int ldmsd_strgp_update_prdcr_set(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set);
+void ldmsd_strgp_ref_get(ldmsd_strgp_ref_t ref);
+void ldmsd_strgp_ref_put(ldmsd_strgp_ref_t ref);
+void ldmsd_strgp_ref_unlink(ldmsd_strgp_ref_t ref);
 int ldmsd_strgp_prdcr_add(const char *strgp_name, const char *regex_str,
 			  char *rep_buf, size_t rep_len, ldmsd_sec_ctxt_t ctxt);
 int ldmsd_strgp_prdcr_del(const char *strgp_name, const char *regex_str,

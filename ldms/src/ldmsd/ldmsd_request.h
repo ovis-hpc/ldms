@@ -394,6 +394,8 @@ struct ldmsd_msg_buf {
 typedef struct ldmsd_req_ctxt {
 	struct req_ctxt_key key;
 	struct rbn rbn;
+	int in_tree;	/* rbn is in the msg_tree; protected by its lock */
+	int eom_rcvd;	/* the whole request has been received */
 	int ref_count;
 
 	ldmsd_cfg_xprt_t xprt;	/* network transport */
@@ -415,12 +417,21 @@ typedef struct ldmsd_req_ctxt {
 
 typedef struct ldmsd_req_cmd *ldmsd_req_cmd_t;
 typedef int (* ldmsd_req_resp_fn)(ldmsd_req_cmd_t rcmd);
+/*
+ * Called instead of the response handler when the transport is terminated
+ * before the response arrived. \c reason is an errno, e.g. ENOTCONN.
+ * The command is freed after the callback returns.
+ * See ldmsd_req_cmd_cancel_fn_set().
+ */
+typedef void (* ldmsd_req_cancel_fn)(ldmsd_req_cmd_t rcmd, int reason);
 struct ldmsd_req_cmd {
 	ldmsd_req_ctxt_t reqc; /* The request context containing request to be forwarded */
 	ldmsd_req_ctxt_t org_reqc; /* The original request context */
 	ldmsd_req_resp_fn resp_handler; /* Pointer to the function to handle the response */
+	ldmsd_req_cancel_fn cancel_handler; /* Called if no response will arrive */
 	void *ctxt;
 	int msg_flags;
+	TAILQ_ENTRY(ldmsd_req_cmd) term_entry; /* used by ldmsd_xprt_term() */
 };
 
 #pragma pack(push, 1)
@@ -666,6 +677,27 @@ ldmsd_req_cmd_t ldmsd_req_cmd_new(ldms_t ldms,
  * \brief Free the request command. Ignores NULL input.
  */
 void ldmsd_req_cmd_free(ldmsd_req_cmd_t rcmd);
+
+/**
+ * \brief Set the callback for a command whose response will never arrive.
+ *
+ * Setting a cancel callback means that once the command is sent, the
+ * response path owns it: the caller must not use or free it after a
+ * successful send. When the transport is terminated (see
+ * ::ldmsd_xprt_term()) with the command still awaiting its response,
+ * \c cancel_handler is called instead of the response handler, and the
+ * command is then freed. Use it to release \c rcmd->ctxt and to reply to
+ * \c rcmd->org_reqc.
+ *
+ * ldmsd_xprt_term() leaves commands without a cancel callback alone, so
+ * their creator can free them (e.g. a request that expects no response).
+ *
+ * Set it before the command is sent, and serialize sending (and freeing on
+ * a send error) with ldmsd_xprt_term() on the same transport, e.g. by
+ * holding the producer lock.
+ */
+void ldmsd_req_cmd_cancel_fn_set(ldmsd_req_cmd_t rcmd,
+				 ldmsd_req_cancel_fn cancel_handler);
 
 /**
  * \brief Append a request attribute to the command.

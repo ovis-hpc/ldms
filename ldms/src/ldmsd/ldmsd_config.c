@@ -190,23 +190,31 @@ struct ldmsd_plugin_generic * load_plugin(const char *plugin_name, bool renaming
 		/* Verify that this plugin hasn't already been loaded
 		 * with another configuration name */
 		ldmsd_cfgobj_sampler_t sampler;
+		ldmsd_cfg_lock(LDMSD_CFGOBJ_SAMPLER);
 		for (sampler = ldmsd_sampler_first(); sampler; sampler = ldmsd_sampler_next(sampler)) {
 			if (0 == strcmp(sampler->plugin->name, plugin_name)) {
+				ldmsd_sampler_put(sampler, "iter");
+				ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
 				ovis_log(config_log, OVIS_LERROR,
 					 "The single instance plugin '%s' has already been loaded.\n",
 					 plugin_name);
 				goto err_2;
 			}
 		}
+		ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
 		ldmsd_cfgobj_store_t store;
+		ldmsd_cfg_lock(LDMSD_CFGOBJ_STORE);
 		for (store = ldmsd_store_first(); store; store = ldmsd_store_next(store)) {
 			if (0 == strcmp(store->plugin->name, plugin_name)) {
+				ldmsd_store_put(store, "iter");
+				ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
 				ovis_log(config_log, OVIS_LERROR,
 					 "The single instance plugin '%s' has already been loaded.\n",
 					 plugin_name);
 				goto err_2;
 			}
 		}
+		ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
 	}
 
 	plugin->name = strdup(plugin_name);
@@ -248,6 +256,14 @@ ldmsd_sampler_add(const char *cfg_name,
 	ldmsd_cfgobj_sampler_t sampler;
 	char log_name[4096];
 
+	/*
+	 * ldmsd_cfgobj_new_with_auth() locks the new sampler under the
+	 * SAMPLER tree lock, the reverse of the sampler -> SAMPLER tree order
+	 * that plugins use (see ldmsd_cfgobj_rm()). That is safe: nothing can
+	 * hold the lock of an object that is not in the tree yet, and no code
+	 * takes an existing sampler's lock under the tree lock. TSan reports it
+	 * as a lock-order inversion anyway.
+	 */
 	sampler = (void *)ldmsd_cfgobj_new_with_auth(cfg_name,
 					     LDMSD_CFGOBJ_SAMPLER,
 					     sizeof(*sampler),
@@ -284,7 +300,15 @@ err:
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&sampler->cfg.ref, sampler->cfg.name, stderr);
 #endif
-	/* TODO: cleanup half created cfg obj */
+	/*
+	 * The constructor failed, so do not call the destructor, and the
+	 * caller unloads the plugin: free only the cfgobj.
+	 */
+	if (sampler->log)
+		ovis_log_deregister(sampler->log);
+	sampler->cfg.__del = ldmsd_cfgobj___del;
+	ldmsd_cfgobj_unlock(&sampler->cfg);
+	ldmsd_cfgobj_del(&sampler->cfg);
 	errno = rc;
 	return NULL;
 }
@@ -327,7 +351,15 @@ ldmsd_store_add(const char *cfg_name,
 	ldmsd_cfgobj_unlock(&store->cfg);
 	return store;
  err:
-	/* TODO: cleanup configuration object */
+	/*
+	 * The constructor failed, so do not call the destructor, and the
+	 * caller unloads the plugin: free only the cfgobj.
+	 */
+	if (store->log)
+		ovis_log_deregister(store->log);
+	store->cfg.__del = ldmsd_cfgobj___del;
+	ldmsd_cfgobj_unlock(&store->cfg);
+	ldmsd_cfgobj_del(&store->cfg);
 	errno = rc;
 	return NULL;
 }
@@ -449,7 +481,6 @@ int ldmsd_load_plugin(char *cfg_name, char *plugin_name,
 				 plugin_name);
 			goto err;
 		}
-		ldmsd_sampler_get(sampler, "load");
 		break;
 	case LDMSD_PLUGIN_STORE:
 		store = ldmsd_store_add(cfg_name,
@@ -463,7 +494,6 @@ int ldmsd_load_plugin(char *cfg_name, char *plugin_name,
 				 plugin_name);
 			goto err;
 		}
-		ldmsd_store_get(store, "load");
 		break;
 	default:
 		errno = EINVAL;
@@ -496,7 +526,7 @@ int ldmsd_term_plugin(char *cfg_name)
 	sampler = ldmsd_sampler_find_get(cfg_name);
 	if (sampler) {
 		/*
-		 * Make sure it only has 'find', 'load', 'init', and
+		 * Make sure it only has 'find', 'init', and
 		 * 'cfgobj_tree' references, i.e. it is not running
 		 */
 #ifdef _CFG_REF_DUMP_
@@ -512,7 +542,8 @@ int ldmsd_term_plugin(char *cfg_name)
 			ldmsd_cfgobj_put(&sampler->cfg, "find");
 			return 0;
 		}
-		if (sampler->state == LDMSD_SAMP_STATE_RUNNING) {
+		if (sampler->state == LDMSD_SAMP_STATE_RUNNING ||
+		    sampler->state == LDMSD_SAMP_STATE_STOPPING) {
 			ovis_log(config_log, OVIS_LERROR,
 				 "The sampler '%s' is in use. Use stop "
 				 "name=%s before attempting to unload "
@@ -545,7 +576,6 @@ int ldmsd_term_plugin(char *cfg_name)
 			free(_set);
 		}
 		ldmsd_cfgobj_rm(&sampler->cfg);
-		ldmsd_sampler_put(sampler, "load");
 		ldmsd_sampler_put(sampler, "init");
 		ldmsd_sampler_find_put(sampler);
 	} else {
@@ -555,7 +585,7 @@ int ldmsd_term_plugin(char *cfg_name)
 			goto out;
 		}
 		/*
-		 * Make sure it only has 'find', 'load', 'init', and
+		 * Make sure it only has 'find', 'init', and
 		 * 'cfgobj_tree' references, i.e. it is not running
 		 */
 #ifdef _CFG_REF_DUMP_
@@ -571,10 +601,22 @@ int ldmsd_term_plugin(char *cfg_name)
 			ldmsd_store_find_put(store);
 			return EBUSY;
 		}
+		if (ldmsd_cfgobj_is_deleted(&store->cfg)) {
+			/* A concurrent term got here first. */
+			ldmsd_cfgobj_unlock(&store->cfg);
+			ldmsd_store_find_put(store);
+			return ENOENT;
+		}
+		/*
+		 * Mark it deleted in the same critical section as the
+		 * strgp_list check: strgp_add_handler() checks the flag under
+		 * this lock before linking a strgp, so no strgp can be linked
+		 * once the check has passed.
+		 */
+		store->cfg.deleted = 1;
 		ldmsd_cfgobj_unlock(&store->cfg);
-		ldmsd_cfgobj_rm(&store->cfg);
+		__ldmsd_cfgobj_tree_remove(&store->cfg);
 
-		ldmsd_store_put(store, "load");
 		ldmsd_store_put(store, "init");
 		ldmsd_store_find_put(store);
 	}
@@ -1342,6 +1384,7 @@ int ldmsd_cfgobjs_start(int (*filter)(ldmsd_cfgobj_t))
 			ovis_log(NULL, OVIS_LERROR,
 				  "prdcr_start failed, name: %s, rc: %d\n",
 				  obj->name, rc);
+			ldmsd_cfgobj_put(obj, "iter");
 			ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 			goto out;
 		}
@@ -1359,6 +1402,7 @@ int ldmsd_cfgobjs_start(int (*filter)(ldmsd_cfgobj_t))
 			ovis_log(NULL, OVIS_LERROR,
 				  "updtr_start failed, name: %s, rc: %d\n",
 				  obj->name, rc);
+			ldmsd_cfgobj_put(obj, "iter");
 			ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 			goto out;
 		}
@@ -1371,22 +1415,49 @@ int ldmsd_cfgobjs_start(int (*filter)(ldmsd_cfgobj_t))
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 
+	/*
+	 * __ldmsd_strgp_start() takes the producer locks, which come before
+	 * the STRGP tree lock, so collect the strgps, each with a reference,
+	 * and start them without the tree lock.
+	 */
+	struct strgp_ent {
+		ldmsd_cfgobj_t obj;
+		TAILQ_ENTRY(strgp_ent) entry;
+	} *ent;
+	TAILQ_HEAD(, strgp_ent) strgp_list = TAILQ_HEAD_INITIALIZER(strgp_list);
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_STRGP);
 	LDMSD_CFGOBJ_FOREACH(obj, LDMSD_CFGOBJ_STRGP) {
 		if (filter && filter(obj))
 			continue;
-		rc = __ldmsd_strgp_start((ldmsd_strgp_t)obj, &sctxt);
-		if (rc) {
-			ovis_log(NULL, OVIS_LERROR,
-				  "strgp_start failed, name: %s, rc: %d\n",
-				  obj->name, rc);
-			ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
-			goto out;
+		ent = malloc(sizeof(*ent));
+		if (!ent) {
+			rc = ENOMEM;
+			ovis_log(NULL, OVIS_LCRITICAL, "Memory allocation failure\n");
+			ldmsd_cfgobj_put(obj, "iter");
+			break;
 		}
-		__dlog(DLOG_CFGOK, "strgp_start name=%s # delayed \n",
-			obj->name);
+		ent->obj = ldmsd_cfgobj_get(obj, "start_list");
+		TAILQ_INSERT_TAIL(&strgp_list, ent, entry);
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
+	while ((ent = TAILQ_FIRST(&strgp_list))) {
+		TAILQ_REMOVE(&strgp_list, ent, entry);
+		obj = ent->obj;
+		free(ent);
+		if (!rc) {
+			rc = __ldmsd_strgp_start((ldmsd_strgp_t)obj, &sctxt);
+			if (rc)
+				ovis_log(NULL, OVIS_LERROR,
+					  "strgp_start failed, name: %s, rc: %d\n",
+					  obj->name, rc);
+			else
+				__dlog(DLOG_CFGOK, "strgp_start name=%s # delayed \n",
+					obj->name);
+		}
+		ldmsd_cfgobj_put(obj, "start_list");
+	}
+	if (rc)
+		goto out;
 
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR_LISTEN);
 	LDMSD_CFGOBJ_FOREACH(obj, LDMSD_CFGOBJ_PRDCR_LISTEN) {

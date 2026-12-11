@@ -137,23 +137,19 @@ void __prdcr_set_del(ldmsd_prdcr_set_t set)
 		ldms_set_delete(set->set);
 	}
 
-	ldmsd_strgp_ref_t strgp_ref = LIST_FIRST(&set->strgp_list);
-	while (strgp_ref) {
-		LIST_REMOVE(strgp_ref, entry);
-		if (strgp_ref->decomp_ctxt && strgp_ref->strgp->decomp &&
-				strgp_ref->strgp->decomp->decomp_ctxt_release) {
-			strgp_ref->strgp->decomp->decomp_ctxt_release(strgp_ref->strgp,
-					&strgp_ref->decomp_ctxt);
-		}
-		__atomic_fetch_sub(&strgp_ref->strgp->prdset_cnt, 1, __ATOMIC_SEQ_CST);
-		ldmsd_strgp_put(strgp_ref->strgp, "prdset_strgp_ref");
-		free(strgp_ref);
-		strgp_ref = LIST_FIRST(&set->strgp_list);
-	}
+	ldmsd_strgp_ref_t strgp_ref;
+	while ((strgp_ref = LIST_FIRST(&set->strgp_list)))
+		ldmsd_strgp_ref_unlink(strgp_ref);
 
 	if (set->updt_hint_entry.le_prev)
 		LIST_REMOVE(set, updt_hint_entry);
 
+	/*
+	 * Queued store events and in-flight updates and lookups hold
+	 * references on the producer set, so it can outlive its place in
+	 * the producer's set_tree, and the producer itself.
+	 */
+	ldmsd_prdcr_put(set->prdcr, "prdcr_set");
 	free(set->inst_name);
 	free(set);
 }
@@ -365,7 +361,14 @@ static void _add_cb(ldms_t xprt, ldmsd_prdcr_t prdcr, ldms_dir_set_t dset)
 				 __FUNCTION__, dset->inst_name);
 			return;
 		}
-		set->prdcr = prdcr;
+		/*
+		 * Called from prdcr_dir_cb() with the producer locked. The
+		 * xprt callbacks get the producer without a reference: it
+		 * stays alive while it has an xprt, because it cannot be
+		 * deleted until it is STOPPED, and it becomes STOPPED only
+		 * after the xprt is gone.
+		 */
+		set->prdcr = ldmsd_prdcr_get(prdcr, "prdcr_set");
 		ldmsd_prdcr_set_ref_get(set); 	/* set_tree reference */
 		rbt_ins(&prdcr->set_tree, &set->rbn);
 	} else {
@@ -494,6 +497,14 @@ static void prdcr_dir_cb(ldms_t xprt, int status, ldms_dir_t dir, void *arg)
 static int __on_subs_resp(ldmsd_req_cmd_t rcmd)
 {
 	return 0;
+}
+
+/*
+ * The producer disconnected before responding. Nothing to clean up; having
+ * a cancel callback lets ldmsd_xprt_term() free the command.
+ */
+static void __on_req_cancel(ldmsd_req_cmd_t rcmd, int reason)
+{
 }
 
 static int __prdcr_stream_subscribe(ldmsd_prdcr_t prdcr, const char *stream);
@@ -641,6 +652,7 @@ static void __send_advertisement(ldmsd_prdcr_t prdcr)
 		ovis_log(NULL, OVIS_LCRIT, "Memory allocation failure.\n");
 		goto out;
 	}
+	ldmsd_req_cmd_cancel_fn_set(rcmd, __on_req_cancel);
 	rc = ldmsd_req_cmd_attr_append_str(rcmd, LDMSD_ATTR_NAME, prdcr->obj.name);
 	if (rc) {
 		ovis_log(NULL, OVIS_LERROR, "Failed to construct an advertisement. " \
@@ -659,8 +671,19 @@ static void __send_advertisement(ldmsd_prdcr_t prdcr)
 								"Error %d\n", rc);
 		goto err;
 	}
+	/* Advertise the port of the first listener. */
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_LISTEN);
 	l = (ldmsd_listen_t)ldmsd_cfgobj_first(LDMSD_CFGOBJ_LISTEN);
-	snprintf(lport, 10, "%d", l->port_no);
+	if (l) {
+		snprintf(lport, 10, "%d", l->port_no);
+		ldmsd_cfgobj_put(&l->obj, "iter");
+	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_LISTEN);
+	if (!l) {
+		ovis_log(NULL, OVIS_LERROR, "Failed to construct an advertisement. " \
+					"The daemon has no listening port.\n");
+		goto err;
+	}
 	rc = ldmsd_req_cmd_attr_append_str(rcmd, LDMSD_ATTR_PORT, lport);
 	if (rc) {
 		ovis_log(NULL, OVIS_LERROR, "Failed to cosntruct an advertisement. " \
@@ -1028,7 +1051,6 @@ ldmsd_prdcr_new_with_auth(const char *name, const char *xprt_name,
 		const char *auth, uid_t uid, gid_t gid, int perm, int rail,
 		int64_t quota, int64_t rx_rate, int cache_ip)
 {
-	extern struct rbt *cfgobj_trees[];
 	struct ldmsd_prdcr *prdcr;
 	ldmsd_auth_t auth_dom = NULL;
 
@@ -1051,14 +1073,18 @@ ldmsd_prdcr_new_with_auth(const char *name, const char *xprt_name,
 	prdcr->rail = rail;
 	prdcr->quota = quota;
 	prdcr->rx_rate = rx_rate;
+	errno = ENOMEM;
 	prdcr->host_name = strdup(host_name);
 	if (!prdcr->host_name)
 		goto out;
 	prdcr->xprt_name = strdup(xprt_name);
+	if (!prdcr->xprt_name)
+		goto out;
 	if ((type == LDMSD_PRDCR_TYPE_ACTIVE) || (type == LDMSD_PRDCR_TYPE_BRIDGE)) {
 		/* The producer needs the port information to send the connection request */
 		/* Verify that the port_no exists. */
 		if (!prdcr->port_no) {
+			errno = EINVAL;
 			goto out;
 		}
 	}
@@ -1078,6 +1104,7 @@ ldmsd_prdcr_new_with_auth(const char *name, const char *xprt_name,
 		errno = ENOENT;
 		goto out;
 	}
+	errno = ENOMEM;
 	prdcr->conn_auth_dom_name = strdup(auth_dom->obj.name);
 	if (!prdcr->conn_auth_dom_name)
 		goto out;
@@ -1091,15 +1118,23 @@ ldmsd_prdcr_new_with_auth(const char *name, const char *xprt_name,
 	}
 
 	ldmsd_task_init(&prdcr->task);
+	ldmsd_cfgobj_put(&auth_dom->obj, "find");
+	/*
+	 * The producer is published in the tree, so once it is unlocked,
+	 * a concurrent delete may put the "init" reference. Give the
+	 * caller its own reference.
+	 */
+	ldmsd_prdcr_get(prdcr, "create");
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&prdcr->obj.ref, prdcr->obj.name, stderr);
 #endif
 	ldmsd_cfgobj_unlock(&prdcr->obj);
 	return prdcr;
 out:
-	rbt_del(cfgobj_trees[LDMSD_CFGOBJ_PRDCR], &prdcr->obj.rbn);
+	if (auth_dom)
+		ldmsd_cfgobj_put(&auth_dom->obj, "find");
 	ldmsd_cfgobj_unlock(&prdcr->obj);
-	ldmsd_prdcr_put(prdcr, "cfgobj_tree");
+	ldmsd_cfgobj_del(&prdcr->obj);
 	return NULL;
 }
 
@@ -1115,7 +1150,6 @@ ldmsd_prdcr_new(const char *name, const char *xprt_name,
 			rx_rate, 1);
 }
 
-extern struct rbt *cfgobj_trees[];
 ldmsd_cfgobj_t __cfgobj_find(const char *name, ldmsd_cfgobj_type_t type);
 
 extern void ldmsd_stream_publisher_remove(const char *p_name);
@@ -1138,25 +1172,28 @@ int ldmsd_prdcr_del(const char *prdcr_name, ldmsd_sec_ctxt_t ctxt)
 		rc = EBUSY;
 		goto out_1;
 	}
+	/*
+	 * prdcr_reset_sets() empties set_tree before the producer becomes
+	 * STOPPED, which breaks the producer -> set -> producer cycle.
+	 */
+	assert(rbt_empty(&prdcr->set_tree));
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&prdcr->obj.ref, prdcr->obj.name, stderr);
 #endif
 	/*
-	 * Check that only 'init', 'find', and 'cfgobj_tree' references
-	 * remain.
+	 * Refuse while an updater or producer listener lists the producer.
+	 * Transient references, e.g. from a status request, do not block
+	 * the delete; the producer is freed when the last one is put.
 	 */
-	if (ldmsd_cfgobj_refcount(&prdcr->obj) > 3) {
-		rc = EBUSY;
+	rc = ldmsd_cfgobj_unpublish(&prdcr->obj);
+	if (rc)
 		goto out_1;
-	}
 
 	ldmsd_stream_publisher_remove(prdcr_name);
 
-	/* removing from the tree */
-	rbt_del(cfgobj_trees[LDMSD_CFGOBJ_PRDCR], &prdcr->obj.rbn);
+	/* The "find" reference keeps the producer until out_0. */
 	ldmsd_prdcr_put(prdcr, "cfgobj_tree");
 	ldmsd_prdcr_put(prdcr, "init");
-	rc = 0;
 	/* let-through */
 out_1:
 	ldmsd_prdcr_unlock(prdcr);
@@ -1184,6 +1221,11 @@ int __ldmsd_prdcr_start(ldmsd_prdcr_t prdcr, ldmsd_sec_ctxt_t ctxt)
 	rc = ldmsd_cfgobj_access_check(&prdcr->obj, 0222, ctxt);
 	if (rc)
 		goto out;
+	/* The caller may have found the producer before it was deleted. */
+	if (ldmsd_cfgobj_is_deleted(&prdcr->obj)) {
+		rc = ENOENT;
+		goto out;
+	}
 
 	if (prdcr->type == LDMSD_PRDCR_TYPE_ADVERTISED_PASSIVE) {
 		if (prdcr->conn_state == LDMSD_PRDCR_STATE_STOPPED) {
@@ -1230,14 +1272,14 @@ int ldmsd_prdcr_start(const char *name, const char *interval_str,
 		return ENOENT;
 	if (interval_str) {
 		rc = ovis_time_str2us(interval_str, &reconnect);
-		if (rc)
-			return EINVAL;
-		if (reconnect <= 0)
-			return -EINVAL;
+		if (rc || reconnect <= 0) {
+			rc = EINVAL;
+			goto out;
+		}
 		prdcr->conn_intrvl_us = reconnect;
 	}
 	rc = __ldmsd_prdcr_start(prdcr, ctxt);
-	ldmsd_prdcr_get(prdcr, "start");
+out:
 	ldmsd_prdcr_put(prdcr, "find");
 	return rc;
 }
@@ -1350,6 +1392,7 @@ static int __prdcr_stream_subscribe(ldmsd_prdcr_t prdcr, const char *stream)
 		rc = errno;
 		if (!rcmd)
 			goto rcmd_err;
+		ldmsd_req_cmd_cancel_fn_set(rcmd, __on_req_cancel);
 		rc = ldmsd_req_cmd_attr_append_str(rcmd, LDMSD_ATTR_NAME, stream);
 		if (rc)
 			goto rcmd_err;
@@ -1517,6 +1560,7 @@ int ldmsd_prdcr_stream_unsubscribe(ldmsd_prdcr_t prdcr, const char *stream)
 		rc = errno;
 		if (!rcmd)
 			goto rcmd_err;
+		ldmsd_req_cmd_cancel_fn_set(rcmd, __on_req_cancel);
 		rc = ldmsd_req_cmd_attr_append_str(rcmd, LDMSD_ATTR_NAME, stream);
 		if (rc)
 			goto rcmd_err;
@@ -1529,9 +1573,10 @@ int ldmsd_prdcr_stream_unsubscribe(ldmsd_prdcr_t prdcr, const char *stream)
 	return rc;
 
  rcmd_err:
-	ldmsd_prdcr_unlock(prdcr);
+	/* Free rcmd under the producer lock; see ldmsd_req_cmd_cancel_fn_set(). */
 	if (rcmd)
 		ldmsd_req_cmd_free(rcmd);
+	ldmsd_prdcr_unlock(prdcr);
 	return rc;
 }
 
@@ -1666,16 +1711,28 @@ ldmsd_prdcr_set_t ldmsd_prdcr_set_next_by_hint(ldmsd_prdcr_set_t prd_set)
 	return LIST_NEXT(prd_set, updt_hint_entry);
 }
 
-/* Must be called with strgp lock held. */
+/*
+ * Apply the state of \p strgp to the producer sets of the producers that
+ * match its producer list (see __ldmsd_strgp_start()).
+ *
+ * Must be called without the strgp lock, and with the strgp STARTING or
+ * STOPPING, which keeps its producer list from changing. The lock order
+ * is PRDCR tree -> producer -> producer set -> STRGP tree -> strgp, so
+ * first collect the producer sets, each with a reference, under the
+ * PRDCR tree and producer locks; then update each one under its own lock
+ * and the strgp lock.
+ */
 void ldmsd_prdcr_update(ldmsd_strgp_t strgp)
 {
-	/*
-	 * For each producer with a name that matches the storage
-	 * policy's regex list, add a reference to this storage policy
-	 * to each producer set matching the schema name
-	 */
-	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR);
+	struct prdset_ent {
+		ldmsd_prdcr_set_t prd_set;
+		LIST_ENTRY(prdset_ent) entry;
+	} *ent;
+	LIST_HEAD(, prdset_ent) prdset_list = LIST_HEAD_INITIALIZER(prdset_list);
 	ldmsd_prdcr_t prdcr;
+	ldmsd_prdcr_set_t prd_set;
+
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR);
 	for (prdcr = ldmsd_prdcr_first(); prdcr; prdcr = ldmsd_prdcr_next(prdcr)) {
 		int rc;
 		ldmsd_name_match_t match = ldmsd_strgp_prdcr_first(strgp);
@@ -1688,27 +1745,42 @@ void ldmsd_prdcr_update(ldmsd_strgp_t strgp)
 			continue;
 
 		ldmsd_prdcr_lock(prdcr);
-		/*
-		 * For each producer set matching our schema, add our policy
-		 */
-		ldmsd_prdcr_set_t prd_set;
 		for (prd_set = ldmsd_prdcr_set_first(prdcr);
 		     prd_set; prd_set = ldmsd_prdcr_set_next(prd_set)) {
-			ldmsd_strgp_unlock(strgp);
-			pthread_mutex_lock(&prd_set->lock);
-			if (prd_set->state < LDMSD_PRDCR_SET_STATE_READY) {
-				ldmsd_strgp_lock(strgp);
-				pthread_mutex_unlock(&prd_set->lock);
+			ent = malloc(sizeof(*ent));
+			if (!ent) {
+				ovis_log(prdcr_log, OVIS_LCRIT,
+					 "strgp '%s': memory allocation failure "
+					 "applying its state to producer set '%s'\n",
+					 strgp->obj.name, prd_set->inst_name);
 				continue;
 			}
-
-			ldmsd_strgp_lock(strgp);
-			ldmsd_strgp_update_prdcr_set(strgp, prd_set);
-			pthread_mutex_unlock(&prd_set->lock);
+			ldmsd_prdcr_set_ref_get(prd_set);
+			ent->prd_set = prd_set;
+			LIST_INSERT_HEAD(&prdset_list, ent, entry);
 		}
 		ldmsd_prdcr_unlock(prdcr);
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
+
+	/*
+	 * For each producer set matching our schema, add or remove our
+	 * policy. A set that is not READY yet is handled by its lookup
+	 * callback (ldmsd_strgp_update()), which sees the new state.
+	 */
+	while ((ent = LIST_FIRST(&prdset_list))) {
+		LIST_REMOVE(ent, entry);
+		prd_set = ent->prd_set;
+		free(ent);
+		pthread_mutex_lock(&prd_set->lock);
+		if (prd_set->state >= LDMSD_PRDCR_SET_STATE_READY) {
+			ldmsd_strgp_lock(strgp);
+			ldmsd_strgp_update_prdcr_set(strgp, prd_set);
+			ldmsd_strgp_unlock(strgp);
+		}
+		pthread_mutex_unlock(&prd_set->lock);
+		ldmsd_prdcr_set_ref_put(prd_set);
+	}
 }
 
 /*

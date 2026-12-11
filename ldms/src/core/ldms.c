@@ -2433,10 +2433,12 @@ const char *ldms_metric_unit_get(ldms_set_t set, int i)
 
 enum ldms_value_type ldms_metric_type_get(ldms_set_t set, int i)
 {
-	ldms_mdesc_t desc;
-	ldms_mval_t mval;
-	mval = __mval_to_get(set, i, &desc);
-	if (!mval)
+	/*
+	 * The type is in the metadata. Do not use __mval_to_get(), which also
+	 * reads the data's transaction flags, which an update may be writing.
+	 */
+	ldms_mdesc_t desc = __desc_get(set, i);
+	if (!desc)
 		return LDMS_V_NONE;
 	return desc->vd_type;
 }
