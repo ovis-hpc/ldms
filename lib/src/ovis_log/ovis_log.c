@@ -145,6 +145,7 @@ static int is_mode_valid(int flags)
 			(flags == OVIS_LOG_M_TS_NONE);
 }
 
+/* Caller must hold subsys_tree_lock. */
 static ovis_log_t __find_log(const char *subsys_name)
 {
 	ovis_log_t log = NULL;
@@ -185,12 +186,18 @@ int ovis_log_set_level(ovis_log_t mylog, int level)
 int ovis_log_set_level_by_name(const char *name, int level)
 {
 	ovis_log_t log = NULL;
-	if (name) {
-		log = __find_log(name);
-		if (!log)
-			return ENOENT;
-	}
-	return ovis_log_set_level(log, level);
+	int rc;
+
+	if (!name)
+		return ovis_log_set_level(NULL, level);
+	pthread_mutex_lock(&subsys_tree_lock);
+	log = __find_log(name);
+	if (log)
+		rc = ovis_log_set_level(log, level);
+	else
+		rc = ENOENT;
+	pthread_mutex_unlock(&subsys_tree_lock);
+	return rc;
 }
 
 int ovis_log_set_level_by_regex(const char *regex_s, int level)
@@ -239,14 +246,15 @@ int ovis_log_get_level(ovis_log_t mylog)
 int ovis_log_get_level_by_name(const char *name)
 {
 	ovis_log_t log;
-	if (!name) {
-		log = &default_log;
-	} else {
-		log = __find_log(name);
-		if (!log)
-			return -ENOENT;
-	}
-	return log->level;
+	int level;
+
+	if (!name)
+		return default_log.level;
+	pthread_mutex_lock(&subsys_tree_lock);
+	log = __find_log(name);
+	level = log ? log->level : -ENOENT;
+	pthread_mutex_unlock(&subsys_tree_lock);
+	return level;
 }
 
 static int __log_level_to_syslog(int level)
@@ -400,11 +408,6 @@ ovis_log_t ovis_log_register(const char *subsys_name, const char *desc)
 		return NULL;
 	}
 
-	log = __find_log(subsys_name);
-	if (log) {
-		errno = EEXIST;
-		return NULL;
-	}
 	log = calloc(1, sizeof(*log));
 	if (!log) {
 		errno = ENOMEM;
@@ -423,7 +426,17 @@ ovis_log_t ovis_log_register(const char *subsys_name, const char *desc)
 	log->ref_count = 1;
 	log->level = OVIS_LDEFAULT;
 	rbn_init(&log->rbn, (void *)log->name);
+	/*
+	 * Check for a duplicate and insert under the same lock, so that
+	 * concurrent registrations cannot both insert the same name, and
+	 * the lookup never walks the tree while another thread changes it.
+	 */
 	pthread_mutex_lock(&subsys_tree_lock);
+	if (__find_log(subsys_name)) {
+		pthread_mutex_unlock(&subsys_tree_lock);
+		errno = EEXIST;
+		goto free_log;
+	}
 	rbt_ins(&subsys_tree, &log->rbn);
 	pthread_mutex_unlock(&subsys_tree_lock);
 	return log;
@@ -493,14 +506,6 @@ char *ovis_log_list(const char *subsys)
 	char *s;
 	int cnt = 0;
 
-	if (subsys) {
-		l = __find_log(subsys);
-		if (!l) {
-			errno = ENOENT;
-			return NULL;
-		}
-	}
-
 	buf = malloc(sizeof(*buf));
 	if (!buf) {
 		errno = ENOMEM;
@@ -513,6 +518,16 @@ char *ovis_log_list(const char *subsys)
 		errno = ENOMEM;
 		free(buf);
 		return NULL;
+	}
+
+	/* Hold the lock so that no log is added or freed while we print it. */
+	pthread_mutex_lock(&subsys_tree_lock);
+	if (subsys) {
+		l = __find_log(subsys);
+		if (!l) {
+			errno = ENOENT;
+			goto err;
+		}
 	}
 
 	rc = __buf_append(buf, "[");
@@ -567,11 +582,13 @@ char *ovis_log_list(const char *subsys)
 		errno = rc;
 		goto err;
 	}
+	pthread_mutex_unlock(&subsys_tree_lock);
 	s = buf->buf;
 	free(buf);
 	return s;
 
 err:
+	pthread_mutex_unlock(&subsys_tree_lock);
 	free(buf->buf);
 	free(buf);
 	return NULL;
