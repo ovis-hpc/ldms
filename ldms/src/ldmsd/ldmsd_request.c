@@ -7030,6 +7030,8 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_AUTH);
 	for (auth = (ldmsd_auth_t)ldmsd_cfgobj_first(LDMSD_CFGOBJ_AUTH); auth;
 			auth = (ldmsd_auth_t)ldmsd_cfgobj_next(&auth->obj)) {
+		/* Wait for the constructor of a new auth domain to finish. */
+		ldmsd_cfgobj_lock(&auth->obj);
 		fprintf(fp, "auth_add name=%s plugin=%s", auth->obj.name, auth->plugin);
 		if (auth->attrs) {
 			for (i = 0; i < auth->attrs->count; i++) {
@@ -7038,6 +7040,7 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 			}
 		}
 		fprintf(fp, "\n");
+		ldmsd_cfgobj_unlock(&auth->obj);
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_AUTH);
 	/* Listeners */
@@ -8472,6 +8475,12 @@ static char * __prdcr_stats_as_json(size_t *json_sz)
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR);
 	for (prdcr = ldmsd_prdcr_first(); prdcr;
 			prdcr = ldmsd_prdcr_next(prdcr)) {
+		/*
+		 * A new producer is in the tree before its constructor has
+		 * initialized it; the constructor holds the producer lock
+		 * until it is done.
+		 */
+		ldmsd_prdcr_lock(prdcr);
 		prdcr_count += 1;
 		switch (prdcr->conn_state) {
 		case LDMSD_PRDCR_STATE_STOPPED:
@@ -8494,6 +8503,7 @@ static char * __prdcr_stats_as_json(size_t *json_sz)
 			break;
 		}
 		set_count += rbt_card(&prdcr->set_tree);
+		ldmsd_prdcr_unlock(prdcr);
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 
