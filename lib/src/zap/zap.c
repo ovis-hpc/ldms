@@ -850,7 +850,7 @@ static zap_io_thread_t __zap_least_busy_thread(zap_t z, zap_ep_t ep, struct zap_
 		pthread_mutex_lock(&t->mutex);
 		LIST_INSERT_HEAD(&t->_ep_list, ep, _entry);
 		t->_n_ep++;
-		t->stat->n_eps = t->_n_ep;
+		__atomic_store_n(&t->stat->n_eps, t->_n_ep, __ATOMIC_RELAXED);
 		pthread_mutex_unlock(&t->mutex);
 		ep->thread = t;
 	}
@@ -884,7 +884,7 @@ static zap_io_thread_t __zap_passive_ep_thread(zap_t z, zap_ep_t ep)
 	/* also add ep to the thread before releasing io mutex */
 	LIST_INSERT_HEAD(&t->_ep_list, ep, _entry);
 	t->_n_ep++;
-	t->stat->n_eps = t->_n_ep;
+	__atomic_store_n(&t->stat->n_eps, t->_n_ep, __ATOMIC_RELAXED);
 	ep->thread = t;
 	pthread_mutex_unlock(&t->mutex);
  out:
@@ -922,7 +922,7 @@ zap_err_t zap_io_thread_ep_assign(zap_ep_t ep, int tpi)
 		pthread_mutex_lock(&t->mutex);
 		LIST_REMOVE(ep, _entry);
 		t->_n_ep--;
-		t->stat->n_eps = t->_n_ep;
+		__atomic_store_n(&t->stat->n_eps, t->_n_ep, __ATOMIC_RELAXED);
 		pthread_mutex_unlock(&t->mutex);
 		goto out;
 	}
@@ -946,7 +946,7 @@ zap_err_t zap_io_thread_ep_remove(zap_ep_t ep)
 	pthread_mutex_lock(&t->mutex);
 	LIST_REMOVE(ep, _entry);
 	t->_n_ep--;
-	t->stat->n_eps = t->_n_ep;
+	__atomic_store_n(&t->stat->n_eps, t->_n_ep, __ATOMIC_RELAXED);
 	pthread_mutex_unlock(&t->mutex);
 	ep->thread = NULL;
 	return zerr;
@@ -1061,8 +1061,9 @@ struct zap_thrstat_result *zap_thrstat_get_result(uint64_t interval_s)
 	clock_gettime(CLOCK_REALTIME, &now);
 	LIST_FOREACH(t, &thrstat_list, entry) {
 		ovis_thrstats_result_get(&t->stats, interval_s, &res->entries[i].res);
-		res->entries[i].n_eps = t->n_eps;
-		res->entries[i].sq_sz = t->sq_sz;
+		/* Written by the I/O threads without thrstat_list_lock */
+		res->entries[i].n_eps = __atomic_load_n(&t->n_eps, __ATOMIC_RELAXED);
+		res->entries[i].sq_sz = __atomic_load_n(&t->sq_sz, __ATOMIC_RELAXED);
 		res->entries[i].pool_idx = t->pool_idx;
 		i += 1;
 	}

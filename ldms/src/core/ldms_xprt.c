@@ -3686,8 +3686,10 @@ void __thrstats_reset(void *ctxt, struct timespec *reset_ts)
 	int i;
 	struct ldms_thrstat *thrstat = (struct ldms_thrstat *)ctxt;
 	thrstat->last_op_start = *reset_ts;
-	for (i = 0; i < LDMS_THRSTAT_OP_COUNT; i++)
-		thrstat->ops[i].count = thrstat->ops[i].total = 0;
+	for (i = 0; i < LDMS_THRSTAT_OP_COUNT; i++) {
+		__atomic_store_n(&thrstat->ops[i].count, 0, __ATOMIC_RELAXED);
+		__atomic_store_n(&thrstat->ops[i].total, 0, __ATOMIC_RELAXED);
+	}
 }
 
 struct ldms_thrstat *__thrstats_get(zap_ep_t zep)
@@ -3918,8 +3920,16 @@ static void ldms_zap_cb(zap_ep_t zep, zap_event_t ev)
 	}
 	(void)clock_gettime(CLOCK_REALTIME, &thrstat->last_op_end);
 	thrstat_e = &thrstat->ops[thrstat->last_op];
-	thrstat_e->total += ldms_timespec_diff_us(&thrstat->last_op_start, &thrstat->last_op_end);
-	thrstat_e->count += 1;
+	/*
+	 * Only this I/O thread updates its counters, but thread_stats reads
+	 * them from other threads; use relaxed atomics so that the reads are
+	 * not torn.
+	 */
+	__atomic_fetch_add(&thrstat_e->total,
+			   ldms_timespec_diff_us(&thrstat->last_op_start,
+						 &thrstat->last_op_end),
+			   __ATOMIC_RELAXED);
+	__atomic_fetch_add(&thrstat_e->count, 1, __ATOMIC_RELAXED);
 }
 
 void ldms_zap_auto_cb(zap_ep_t zep, zap_event_t ev)
@@ -5509,8 +5519,9 @@ struct ldms_thrstat_result *ldms_thrstat_result_get(uint64_t interval_s)
 			continue;
 		ldms_xprt_time = 0;
 		for (j = 0; j < LDMS_THRSTAT_OP_COUNT; j++) {
-			lres->entries[i].ops[j] = lstats->ops[j].total;
-			ldms_xprt_time += lstats->ops[j].total;
+			lres->entries[i].ops[j] = __atomic_load_n(
+					&lstats->ops[j].total, __ATOMIC_RELAXED);
+			ldms_xprt_time += lres->entries[i].ops[j];
 		}
 		lres->entries[i].zap_time = res->active_tot;
 		if (!res->waiting) {
