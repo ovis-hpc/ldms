@@ -1407,23 +1407,49 @@ int ldmsd_cfgobjs_start(int (*filter)(ldmsd_cfgobj_t))
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 
+	/*
+	 * __ldmsd_strgp_start() takes the producer locks, which come before
+	 * the STRGP tree lock, so collect the strgps, each with a reference,
+	 * and start them without the tree lock.
+	 */
+	struct strgp_ent {
+		ldmsd_cfgobj_t obj;
+		TAILQ_ENTRY(strgp_ent) entry;
+	} *ent;
+	TAILQ_HEAD(, strgp_ent) strgp_list = TAILQ_HEAD_INITIALIZER(strgp_list);
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_STRGP);
 	LDMSD_CFGOBJ_FOREACH(obj, LDMSD_CFGOBJ_STRGP) {
 		if (filter && filter(obj))
 			continue;
-		rc = __ldmsd_strgp_start((ldmsd_strgp_t)obj, &sctxt);
-		if (rc) {
-			ovis_log(NULL, OVIS_LERROR,
-				  "strgp_start failed, name: %s, rc: %d\n",
-				  obj->name, rc);
+		ent = malloc(sizeof(*ent));
+		if (!ent) {
+			rc = ENOMEM;
+			ovis_log(NULL, OVIS_LCRITICAL, "Memory allocation failure\n");
 			ldmsd_cfgobj_put(obj, "iter");
-			ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
-			goto out;
+			break;
 		}
-		__dlog(DLOG_CFGOK, "strgp_start name=%s # delayed \n",
-			obj->name);
+		ent->obj = ldmsd_cfgobj_get(obj, "start_list");
+		TAILQ_INSERT_TAIL(&strgp_list, ent, entry);
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
+	while ((ent = TAILQ_FIRST(&strgp_list))) {
+		TAILQ_REMOVE(&strgp_list, ent, entry);
+		obj = ent->obj;
+		free(ent);
+		if (!rc) {
+			rc = __ldmsd_strgp_start((ldmsd_strgp_t)obj, &sctxt);
+			if (rc)
+				ovis_log(NULL, OVIS_LERROR,
+					  "strgp_start failed, name: %s, rc: %d\n",
+					  obj->name, rc);
+			else
+				__dlog(DLOG_CFGOK, "strgp_start name=%s # delayed \n",
+					obj->name);
+		}
+		ldmsd_cfgobj_put(obj, "start_list");
+	}
+	if (rc)
+		goto out;
 
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR_LISTEN);
 	LDMSD_CFGOBJ_FOREACH(obj, LDMSD_CFGOBJ_PRDCR_LISTEN) {

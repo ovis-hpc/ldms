@@ -101,6 +101,7 @@ void ldmsd_strgp___del(ldmsd_cfgobj_t obj)
 	if (strgp->store)
 		ldmsd_store_put(strgp->store, "strgp");
 	ovis_histogram_destroy(&strgp->hist_store_time);
+	pthread_rwlock_destroy(&strgp->store_lock);
 	ldmsd_cfgobj___del(obj);
 }
 
@@ -311,6 +312,17 @@ ldmsd_strgp_new_with_auth(const char *name, uid_t uid, gid_t gid, int perm)
 		return NULL;
 
 	ovis_histogram_init(&strgp->hist_store_time, 0, 200, OVIS_HISTOGRAM_SCALE_LOG);
+	/*
+	 * Prefer the writer so that a steady stream of store events cannot
+	 * hold off strgp_close() indefinitely. Workers never take store_lock
+	 * recursively, so this cannot deadlock.
+	 */
+	pthread_rwlockattr_t rwattr;
+	pthread_rwlockattr_init(&rwattr);
+	pthread_rwlockattr_setkind_np(&rwattr,
+			PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
+	pthread_rwlock_init(&strgp->store_lock, &rwattr);
+	pthread_rwlockattr_destroy(&rwattr);
 	strgp->state = LDMSD_STRGP_STATE_STOPPED;
 	strgp->flush_interval.tv_sec = 0;
 	strgp->flush_interval.tv_nsec = 0;
@@ -614,8 +626,18 @@ static ldmsd_strgp_ref_t strgp_ref_find(ldmsd_prdcr_set_t prd_set, ldmsd_strgp_t
 	return NULL;
 }
 
+/*
+ * Close the store handles. Must be called with the strgp lock held.
+ *
+ * Waits for the storage workers that are in the store plugin for this
+ * strgp, and makes the workers drop the store events that are still
+ * queued (see storage_worker_actor()). Those events still hold strgp
+ * references, so the strgp itself stays allocated.
+ */
 static void strgp_close(ldmsd_strgp_t strgp)
 {
+	pthread_rwlock_wrlock(&strgp->store_lock);
+	strgp->store_gen++;
 	if (strgp->store) {
 		if (strgp->store_handle)
 			ldmsd_store_close(strgp->store, strgp->store_handle);
@@ -624,6 +646,7 @@ static void strgp_close(ldmsd_strgp_t strgp)
 	}
 	strgp->store_handle = NULL;
 	strgp->next_store_handle = NULL;
+	pthread_rwlock_unlock(&strgp->store_lock);
 }
 
 static int strgp_open(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set)
@@ -711,7 +734,13 @@ err:
 	return rc;
 }
 
-/** Must be called with the producer set lock and the strgp config lock held and in this order*/
+/**
+ * Apply the strgp's state to \p prd_set: link the strgp to the producer set
+ * if it is starting or running, and unlink it if it is stopping or stopped.
+ *
+ * Must be called with the producer set lock and the strgp lock held, in
+ * this order.
+ */
 int ldmsd_strgp_update_prdcr_set(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set)
 {
 	int rc = 0;
@@ -730,10 +759,12 @@ int ldmsd_strgp_update_prdcr_set(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set)
 	ref = strgp_ref_find(prd_set, strgp);
 	switch (strgp->state) {
 	case LDMSD_STRGP_STATE_STOPPED:
+	case LDMSD_STRGP_STATE_STOPPING:
 		if (ref)
 			ldmsd_strgp_ref_unlink(ref);
 		break;
 	case LDMSD_STRGP_STATE_RUNNING:
+	case LDMSD_STRGP_STATE_STARTING:
 		rc = EEXIST;
 		if (ref)
 			/* strgp has already been initialized for this producer set */
@@ -765,9 +796,9 @@ int ldmsd_strgp_update_prdcr_set(ldmsd_strgp_t strgp, ldmsd_prdcr_set_t prd_set)
 			break;
 		/*
 		 * Each producer set the strgp is applied to is a user. We
-		 * hold the strgp lock and the strgp is RUNNING, and delete
-		 * requires STOPPED under the same lock, so this cannot fail
-		 * with ENOENT; check anyway.
+		 * hold the strgp lock and the strgp is RUNNING or STARTING,
+		 * and delete requires STOPPED under the same lock, so this
+		 * cannot fail with ENOENT; check anyway.
 		 */
 		rc = __ldmsd_cfgobj_user_get_locked(&strgp->obj, "prdset_user");
 		if (rc) {
@@ -811,6 +842,17 @@ void ldmsd_strgp_update(ldmsd_prdcr_set_t prd_set)
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
 }
 
+/*
+ * Lock order: PRDCR tree -> producer -> producer set -> STRGP tree -> strgp.
+ *
+ * Start and stop change the state under the strgp lock, then apply it to
+ * the producer sets with ldmsd_prdcr_update() without the strgp lock, and
+ * finally settle the state. The transitional STARTING/STOPPING state keeps
+ * other start, stop, and delete requests out meanwhile.
+ *
+ * The caller must not hold the STRGP tree lock, the producer locks, or
+ * the producer set locks.
+ */
 int __ldmsd_strgp_start(ldmsd_strgp_t strgp, ldmsd_sec_ctxt_t ctxt)
 {
 	int rc;
@@ -828,11 +870,16 @@ int __ldmsd_strgp_start(ldmsd_strgp_t strgp, ldmsd_sec_ctxt_t ctxt)
 		rc = EBUSY;
 		goto out;
 	}
-	strgp->state = LDMSD_STRGP_STATE_RUNNING;
+	strgp->state = LDMSD_STRGP_STATE_STARTING;
 	clock_gettime(CLOCK_REALTIME, &strgp->last_flush);
 	strgp->obj.perm |= LDMSD_PERM_DSTART;
+	ldmsd_strgp_unlock(strgp);
+
 	/* Update all the producers of our changed state */
 	ldmsd_prdcr_update(strgp);
+
+	ldmsd_strgp_lock(strgp);
+	strgp->state = LDMSD_STRGP_STATE_RUNNING;
 out:
 	ldmsd_strgp_unlock(strgp);
 	return rc;
@@ -863,10 +910,21 @@ int __ldmsd_strgp_stop(ldmsd_strgp_t strgp, ldmsd_sec_ctxt_t ctxt)
 		goto out;
 	}
 	ldmsd_task_stop(&strgp->task);
+	/*
+	 * Store nothing from here on: strgp_update_fn() requires RUNNING,
+	 * and strgp_close() waits for the storage workers that are using
+	 * the handles and makes them drop the queued events.
+	 */
+	strgp->state = LDMSD_STRGP_STATE_STOPPING;
 	strgp_close(strgp);
-	strgp->state = LDMSD_STRGP_STATE_STOPPED;
 	strgp->obj.perm &= ~LDMSD_PERM_DSTART;
+	ldmsd_strgp_unlock(strgp);
+
+	/* Unlink the strgp from the producer sets (see __ldmsd_strgp_start()) */
 	ldmsd_prdcr_update(strgp);
+
+	ldmsd_strgp_lock(strgp);
+	strgp->state = LDMSD_STRGP_STATE_STOPPED;
 out:
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&strgp->obj.ref, strgp->obj.name, stderr);

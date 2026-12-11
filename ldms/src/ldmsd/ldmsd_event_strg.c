@@ -118,6 +118,7 @@ struct store_event_ctxt {
 	int row_count;
 	struct timespec start_ts;
 	struct timespec post_ts;
+	uint64_t store_gen;	/* strgp->store_gen when the event was queued */
 	enum {
 		STORE_T_LEGACY = 1,
 		STORE_T_DECOMP = 2
@@ -177,6 +178,8 @@ struct store_event_ctxt *store_event_ctxt_new(ldmsd_strgp_ref_t strgp_ref, ldms_
 	 */
 	ldmsd_strgp_ref_get(strgp_ref);
 	ctxt->strgp_ref = strgp_ref;
+	/* The caller (strgp_update_fn()) holds the strgp lock. */
+	ctxt->store_gen = strgp_ref->strgp->store_gen;
 	if (strgp_ref->strgp->decomp) {
 		ctxt->type = STORE_T_DECOMP;
 		ctxt->row_list = row_list;
@@ -420,7 +423,27 @@ void storage_worker_actor(struct ovis_event_s *ev)
 	queue_stat->end = start;
 	ldmsd_stat_update(queue_stat, &event_ctxt->post_ts, &queue_stat->end);
 
-	if (event_ctxt->type == STORE_T_LEGACY) {
+	/*
+	 * Keep strgp_close() from closing the store handles while we use
+	 * them. If they were closed after this event was queued (the strgp
+	 * was stopped, and maybe restarted with new handles), drop the
+	 * event: the old handles are gone, and a decomposition commit()
+	 * would otherwise open a new handle that nothing closes.
+	 *
+	 * The decomposition commit() of the store plugins creates and
+	 * modifies strgp->store_handle and assumes it is serialized per strgp
+	 * (it used to run under the strgp lock), so take the lock for writing
+	 * for it. store() does its own locking on the handle.
+	 */
+	if (event_ctxt->type == STORE_T_DECOMP)
+		pthread_rwlock_wrlock(&strgp->store_lock);
+	else
+		pthread_rwlock_rdlock(&strgp->store_lock);
+	if (event_ctxt->store_gen != strgp->store_gen) {
+		ovis_log(store_log, OVIS_LDEBUG, "strgp '%s': dropping a store "
+			 "event queued before the strgp was stopped\n",
+			 strgp->obj.name);
+	} else if (event_ctxt->type == STORE_T_LEGACY) {
 		strgp->store->api->store((ldmsd_plug_handle_t)strgp->store,
 					 strgp->store_handle, set,
 					 strgp->metric_arry, strgp->metric_count);
@@ -441,8 +464,10 @@ void storage_worker_actor(struct ovis_event_s *ev)
 		if (rc) {
 			ovis_log(store_log, OVIS_LERROR, "strgp row commit error: %d\n", rc);
 		}
-		strgp->decomp->release_rows(strgp, row_list);
 	}
+	pthread_rwlock_unlock(&strgp->store_lock);
+	if (event_ctxt->type == STORE_T_DECOMP)
+		strgp->decomp->release_rows(strgp, row_list);
 	strg_worker_release(event_ctxt->w);
 
 	clock_gettime(CLOCK_REALTIME, &end);

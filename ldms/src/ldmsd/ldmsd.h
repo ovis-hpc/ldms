@@ -726,9 +726,32 @@ struct ldmsd_strgp {
 	ldmsd_store_handle_t store_handle;
 	ldmsd_store_handle_t next_store_handle;
 
+	/*
+	 * Storage workers call the store plugin without the strgp lock.
+	 * They hold store_lock while they do (for writing for a decomposition
+	 * commit(), which modifies store_handle), and closing the
+	 * store handles (strgp_close()) takes it for writing, so the
+	 * handles are not closed under a worker. store_gen is incremented
+	 * on every close; a store event remembers the value it was queued
+	 * with, and the worker drops it if the store has been closed since.
+	 * store_gen is written with both the strgp lock and store_lock (for
+	 * writing) held.
+	 */
+	pthread_rwlock_t store_lock;
+	uint64_t store_gen;
+
+	/*
+	 * STARTING and STOPPING: start or stop is applying the new state to
+	 * the producer sets without the strgp lock (see ldmsd_prdcr_update()).
+	 * Other start, stop, delete, and modify requests get EBUSY meanwhile.
+	 * Producer sets treat STARTING as RUNNING and STOPPING as STOPPED,
+	 * but data is stored only while RUNNING.
+	 */
 	enum ldmsd_strgp_state {
 		LDMSD_STRGP_STATE_STOPPED,
-		LDMSD_STRGP_STATE_RUNNING
+		LDMSD_STRGP_STATE_RUNNING,
+		LDMSD_STRGP_STATE_STARTING,
+		LDMSD_STRGP_STATE_STOPPING,
 	} state;
 
 	struct ldmsd_task task;	/* rotate open task */
@@ -1638,6 +1661,10 @@ static inline const char *ldmsd_strgp_state_str(enum ldmsd_strgp_state state) {
 		return "STOPPED";
 	case LDMSD_STRGP_STATE_RUNNING:
 		return "RUNNING";
+	case LDMSD_STRGP_STATE_STARTING:
+		return "STARTING";
+	case LDMSD_STRGP_STATE_STOPPING:
+		return "STOPPING";
 	}
 	return "BAD STATE";
 }
