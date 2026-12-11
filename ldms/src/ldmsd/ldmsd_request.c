@@ -10842,7 +10842,8 @@ static void prdcr_listen___del(ldmsd_cfgobj_t obj)
 	struct rbn *rbn;
 	ldmsd_prdcr_ref_t pref;
 
-	/* Put back the references on the advertised producers. */
+	/* Put back the references on the advertised producers. No lock:
+	 * this is the last reference. */
 	while ((rbn = rbt_min(&pl->prdcr_tree))) {
 		rbt_del(&pl->prdcr_tree, rbn);
 		pref = container_of(rbn, struct ldmsd_prdcr_ref, rbn);
@@ -11389,16 +11390,23 @@ static int prdcr_listen_status_handler(ldmsd_req_ctxt_t reqc)
 			goto err;
 		if (summary == 0) {
 			prdcr_cnt = 0;
+			/* Advertisements modify prdcr_tree under the pl lock. */
+			ldmsd_cfgobj_lock(&pl->obj);
 			RBT_FOREACH(rbn, &pl->prdcr_tree) {
 				pref = container_of(rbn, struct ldmsd_prdcr_ref, rbn);
 				if (prdcr_cnt) {
-					if ((rc = linebuf_printf(reqc, ",")))
-						goto err;
+					rc = linebuf_printf(reqc, ",");
+					if (rc)
+						break;
 				}
-				if ((rc = linebuf_printf(reqc, "\"%s\"", pref->prdcr->obj.name)))
-					goto err;
+				rc = linebuf_printf(reqc, "\"%s\"", pref->prdcr->obj.name);
+				if (rc)
+					break;
 				prdcr_cnt++;
 			}
+			ldmsd_cfgobj_unlock(&pl->obj);
+			if (rc)
+				goto err;
 		}
 		if ((rc = linebuf_printf(reqc, "]}")))
 			goto err;
@@ -11704,19 +11712,6 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 			goto out;
 		}
 		is_new_prdcr = 1;
-		rbn = rbt_find(&pl->prdcr_tree, prdcr_name);
-		if (rbn) {
-			ovis_log(NULL, OVIS_LINFO, "Producer %s does not exist, but " \
-						    "it is unexpectedly " \
-						    "in the producer list of " \
-						    "producer_listen '%s'. \n",
-						    prdcr_name, pl->obj.name);
-			assert((rbn == NULL) && ("Node (rbn) unexpected in the tree"));
-			/* Handle the case when assert() is disabled at compile time. */
-			rbt_del(&pl->prdcr_tree, rbn);
-			pl_pref = (ldmsd_prdcr_ref_t)container_of(rbn, struct ldmsd_prdcr_ref, rbn);
-			prdcr_ref_free(pl_pref);
-		}
 		pl_pref = prdcr_ref_new(prdcr);
 		if (!pl_pref) {
 			if (errno == ENOENT) {
@@ -11728,7 +11723,27 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 			ldmsd_cfgobj_del(&prdcr->obj);
 			goto enomem;
 		}
+		/*
+		 * Another advertisement matching the same listener, or a
+		 * status request, may use prdcr_tree concurrently. Hold the
+		 * pl lock only around the tree operations: the code below
+		 * takes the producer lock and the UPDTR tree lock.
+		 */
+		ldmsd_cfgobj_lock(&pl->obj);
+		rbn = rbt_find(&pl->prdcr_tree, prdcr_name);
+		if (rbn) {
+			ovis_log(NULL, OVIS_LINFO, "Producer %s does not exist, but " \
+						    "it is unexpectedly " \
+						    "in the producer list of " \
+						    "producer_listen '%s'. \n",
+						    prdcr_name, pl->obj.name);
+			assert((rbn == NULL) && ("Node (rbn) unexpected in the tree"));
+			/* Handle the case when assert() is disabled at compile time. */
+			rbt_del(&pl->prdcr_tree, rbn);
+			prdcr_ref_free(container_of(rbn, struct ldmsd_prdcr_ref, rbn));
+		}
 		rbt_ins(&pl->prdcr_tree, &pl_pref->rbn);
+		ldmsd_cfgobj_unlock(&pl->obj);
 
 		if (prdcr->type == LDMSD_PRDCR_TYPE_ADVERTISED_PASSIVE) {
 			prdcr->xprt = ldms_xprt_get(x, "prdcr");
