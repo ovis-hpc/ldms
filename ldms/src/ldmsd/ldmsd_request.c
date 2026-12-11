@@ -7184,6 +7184,11 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_STRGP);
 	for (strgp = ldmsd_strgp_first(); strgp;
 		strgp = ldmsd_strgp_next(strgp)) {
+		/*
+		 * strgp_start/stop change the state and obj.perm under the
+		 * strgp lock; the lock order is STRGP tree -> strgp.
+		 */
+		ldmsd_strgp_lock(strgp);
 		fprintf(fp, "strgp_add name=%s "
 			"plugin=%s "
 			"container=%s "
@@ -7208,6 +7213,7 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 		}
 		if (strgp->state == LDMSD_STRGP_STATE_RUNNING)
 			fprintf(fp, "strgp_start name=%s\n", strgp->obj.name);
+		ldmsd_strgp_unlock(strgp);
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STRGP);
 	goto send_reply;
