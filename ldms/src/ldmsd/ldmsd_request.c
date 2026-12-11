@@ -11140,8 +11140,7 @@ einval_active:
 err:
 	if (pl) {
 		ldmsd_cfgobj_unlock(&pl->obj);
-		ldmsd_cfgobj_rm(&pl->obj);
-		ldmsd_cfgobj_put(&pl->obj, "init");
+		ldmsd_cfgobj_del(&pl->obj);
 	}
 	goto send_reply;
 }
@@ -11192,18 +11191,32 @@ static int prdcr_listen_del_handler(ldmsd_req_ctxt_t reqc)
 			goto send_reply;
 		}
 
-		/* Only the 'init', 'cfgobj_tree', and 'iter' references may remain. */
-		if (ldmsd_cfgobj_refcount(&pl->obj) > 3) {
+		/*
+		 * Nothing links to a producer listener, so a stopped one can
+		 * always be deleted. An advertisement still being processed
+		 * holds an "iter" reference; the listener is freed when it
+		 * is put.
+		 */
+		if (ldmsd_cfgobj_unpublish(&pl->obj)) {
+			/* ENOENT: prdcr_listen_add is failing and removing it. */
 			ldmsd_cfgobj_unlock(&pl->obj);
 			ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR_LISTEN);
-			reqc->errcode = EBUSY;
+			reqc->errcode = ENOENT;
 			reqc->line_off = snprintf(reqc->line_buf, reqc->line_len,
-						"The producer listen '%s' is in use.\n",
+						"The producer listen '%s' does not exist.\n",
 						name);
 			goto send_reply;
 		}
-
-		rbt_del(cfgobj_trees[LDMSD_CFGOBJ_PRDCR_LISTEN], &pl->obj.rbn);
+		/*
+		 * Release the advertised producers now, so that they can be
+		 * deleted, rather than when the last reference is put. The
+		 * deleted flag keeps advertisements from refilling the tree.
+		 */
+		struct rbn *rbn;
+		while ((rbn = rbt_min(&pl->prdcr_tree))) {
+			rbt_del(&pl->prdcr_tree, rbn);
+			prdcr_ref_free(container_of(rbn, struct ldmsd_prdcr_ref, rbn));
+		}
 		ldmsd_cfgobj_put(&pl->obj, "cfgobj_tree"); /* Put back the reference from the tree */
 		ldmsd_cfgobj_put(&pl->obj, "init"); /* create reference */
 		ldmsd_cfgobj_unlock(&pl->obj);
@@ -11262,6 +11275,14 @@ static int prdcr_listen_start_handler(ldmsd_req_ctxt_t reqc)
 		reqc->errcode = EACCES;
 		reqc->line_off = snprintf(reqc->line_buf, reqc->line_len,
 					"Permission denied");
+		goto out;
+	}
+	/* Found before a concurrent delete. */
+	if (ldmsd_cfgobj_is_deleted(&pl->obj)) {
+		rc = reqc->errcode = ENOENT;
+		reqc->line_off = snprintf(reqc->line_buf, reqc->line_len,
+					"The listen_producer '%s' does not exist.",
+					name);
 		goto out;
 	}
 
@@ -11730,6 +11751,17 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 		 * takes the producer lock and the UPDTR tree lock.
 		 */
 		ldmsd_cfgobj_lock(&pl->obj);
+		if (ldmsd_cfgobj_is_deleted(&pl->obj)) {
+			/*
+			 * The listener was deleted while we held "iter", and
+			 * its tree was drained. Do not add to it; keep the
+			 * producer, as for an existing advertised producer.
+			 */
+			ldmsd_cfgobj_unlock(&pl->obj);
+			prdcr_ref_free(pl_pref);
+			rc = ENOENT;
+			goto out;
+		}
 		rbn = rbt_find(&pl->prdcr_tree, prdcr_name);
 		if (rbn) {
 			ovis_log(NULL, OVIS_LINFO, "Producer %s does not exist, but " \
