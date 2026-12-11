@@ -1167,10 +1167,10 @@ err1:
 }
 
 #define DEFAULT_SCHEMA_NAME "my_schema"
-#define DEFAULT_BASE_SET_NAME "my_set"
 static int config_add_default(test_sampler_t ts, struct attr_value_list *avl)
 {
-	char *sname, *s, *base_set_name;
+	const char *sname;
+	char *s;
 	int rc = 0;
 	int i, *mid = NULL;
 	struct ldms_metric_template_s *temp = NULL;
@@ -1178,25 +1178,15 @@ static int config_add_default(test_sampler_t ts, struct attr_value_list *avl)
 	struct test_sampler_metric_info *minfo = NULL;
 	struct test_sampler_metric_info *info;
 	struct test_sampler_schema *ts_schema;
-	sname = s = base_set_name = NULL;
 
+	/* Strings from av_value() belong to avl; do not free them. */
 	sname = av_value(avl, "schema");
 	if (!sname)
-		sname = strdup(DEFAULT_SCHEMA_NAME);
-	if (sname) {
-		if (strlen(sname) == 0){
-			free(sname);
-			ovis_log(ts->log, OVIS_LERROR, "schema name invalid.\n");
-			return EINVAL;
-		}
-	} else {
-		ovis_log(ts->log, OVIS_LERROR, "out of memory in config_add_default\n");
-		return ENOMEM;
+		sname = DEFAULT_SCHEMA_NAME;
+	if (strlen(sname) == 0) {
+		ovis_log(ts->log, OVIS_LERROR, "schema name invalid.\n");
+		return EINVAL;
 	}
-
-	base_set_name = av_value(avl, "base");
-	if (!base_set_name)
-		base_set_name = strdup(DEFAULT_BASE_SET_NAME);
 
 	s = av_value(avl, "num_sets");
 	if (!s)
@@ -1213,28 +1203,28 @@ static int config_add_default(test_sampler_t ts, struct attr_value_list *avl)
 	temp = calloc(ts->num_metrics + 1, sizeof(struct ldms_metric_template_s));
 	if (!temp) {
 		rc = ENOMEM;
-		goto err;
+		goto out;
 	}
 	minfo = calloc(ts->num_metrics + 1, sizeof(struct test_sampler_metric_info));
 	if (!minfo) {
 		rc = ENOMEM;
-		goto err;
+		goto out;
 	}
 	mid = calloc(ts->num_metrics + 1, sizeof(int));
 	if (!mid) {
 		rc = ENOMEM;
-		goto err;
+		goto out;
 	}
 	for (i = 0, m = temp, info = minfo; i < ts->num_metrics; i++, m++, info++) {
-		rc = asprintf((char **)&m->name, "metric_%d", i);
-		if (rc < 0) {
-			rc = errno;
-			goto err;
+		if (asprintf((char **)&m->name, "metric_%d", i) < 0) {
+			m->name = NULL;
+			rc = ENOMEM;
+			goto out;
 		}
-		rc = asprintf((char**)&m->unit, "unit");
-		if (rc < 0) {
-			rc = errno;
-			goto err;
+		if (asprintf((char**)&m->unit, "unit") < 0) {
+			m->unit = NULL;
+			rc = ENOMEM;
+			goto out;
 		}
 		m->len = 1;
 		m->type = LDMS_V_U64;
@@ -1243,18 +1233,28 @@ static int config_add_default(test_sampler_t ts, struct attr_value_list *avl)
 	}
 
 	ts_schema = test_sampler_schema_new(ts, sname);
-	if (!ts_schema)
-		goto err;
+	if (!ts_schema) {
+		rc = ENOMEM;
+		goto out;
+	}
+	/* The schema keeps its own copies of the metric names and units. */
+	errno = 0;
 	ts_schema->schema = ldms_schema_from_template(sname, temp, mid);
-	if (!ts_schema->schema)
-		goto err;
+	if (!ts_schema->schema) {
+		rc = errno ? errno : ENOMEM;
+		test_sampler_schema_free(ts, ts_schema);
+		goto out;
+	}
 	ts_schema->metric_info = minfo;
-	return 0;
-err:
-	free(sname);
-	free(base_set_name);
-	free(s);
-	free(temp);
+	minfo = NULL;
+out:
+	if (temp) {
+		for (m = temp; m->name; m++) {
+			free((char *)m->name);
+			free((char *)m->unit);
+		}
+		free(temp);
+	}
 	free(minfo);
 	free(mid);
 	return rc;
@@ -2007,16 +2007,16 @@ static void destructor(ldmsd_plug_handle_t handle)
 {
 	test_sampler_t ts = ldmsd_plug_ctxt_get(handle);
 	struct test_sampler_schema *tschema;
-	while ((tschema = LIST_FIRST(&ts->schema_list))) {
-		LIST_REMOVE(tschema, entry);
+	/* test_sampler_schema_free() removes the schema from the list */
+	while ((tschema = LIST_FIRST(&ts->schema_list)))
 		test_sampler_schema_free(ts, tschema);
-	}
 
 	struct test_sampler_stream *ts_stream;
 	while ((ts_stream = LIST_FIRST(&ts->stream_list))) {
 		LIST_REMOVE(ts_stream, entry);
 		__stream_free(ts_stream);
 	}
+	free(ts);
 }
 
 struct ldmsd_sampler ldmsd_plugin_interface = {
