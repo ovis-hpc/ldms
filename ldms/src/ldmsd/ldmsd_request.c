@@ -11452,7 +11452,6 @@ err:
 }
 
 /* This is implemented in ldmsd_cfgobj.c */
-extern struct rbt *cfgobj_trees[];
 static int prdcr_listen_del_handler(ldmsd_req_ctxt_t reqc)
 {
 	int rc = 0;
