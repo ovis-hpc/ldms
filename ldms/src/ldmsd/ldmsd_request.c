@@ -12253,7 +12253,8 @@ static int smplrp_add_handler(ldmsd_req_ctxt_t reqc)
 		goto out;
 	}
 
-	buf = malloc(len);
+	/* +1 for the terminating '\0'; ldmsd_smplrp_new() takes a C string */
+	buf = malloc(len + 1);
 	if (!buf) {
 		rc = ENOMEM;
 		linebuf_printf(reqc, "smplrp_add error: Not enough memory\n");
@@ -12274,6 +12275,7 @@ static int smplrp_add_handler(ldmsd_req_ctxt_t reqc)
 		}
 		off += rd_len;
 	}
+	buf[len] = '\0';
 	json = buf;
 
  smplrp_new:
