@@ -3053,9 +3053,20 @@ static int strgp_add_handler(ldmsd_req_ctxt_t reqc)
 			goto enomem;
 	}
 
+	ldmsd_cfgobj_lock(&store->cfg);
+	/*
+	 * The store may have been termed since we found it. Its term
+	 * checks strgp_list and marks it deleted under this lock.
+	 */
+	if (ldmsd_cfgobj_is_deleted(&store->cfg)) {
+		ldmsd_cfgobj_unlock(&store->cfg);
+		reqc->errcode = ENOENT;
+		cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
+				"The plugin %s does not exist. Forgot load?\n", plugin);
+		goto send_reply;
+	}
 	ldmsd_store_get(store, "strgp");
 	strgp->store = store; /* cfgobj ref is released in ldmsd_strgp___del() */
-	ldmsd_cfgobj_lock(&store->cfg);
 	LIST_INSERT_HEAD(&store->strgp_list, strgp, store_entry);
 	ldmsd_cfgobj_unlock(&store->cfg);
 

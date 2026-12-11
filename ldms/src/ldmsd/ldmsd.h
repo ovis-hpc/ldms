@@ -1413,6 +1413,12 @@ ldmsd_cfgobj_t ldmsd_cfgobj_next(ldmsd_cfgobj_t obj);
 int ldmsd_cfgobj_access_check(ldmsd_cfgobj_t obj, int acc, ldmsd_sec_ctxt_t ctxt);
 int ldmsd_cfgobj_add(ldmsd_cfgobj_t obj);
 int ldmsd_cfgobj_rm(ldmsd_cfgobj_t obj);
+/*
+ * Remove \p obj from its tree and put the "cfgobj_tree" reference, for a
+ * caller that set obj->deleted itself under the object lock (and so owns
+ * the removal). The caller must not hold the tree lock.
+ */
+void __ldmsd_cfgobj_tree_remove(ldmsd_cfgobj_t obj);
 
 /* NOTE: Caller must call ldms_sampler_find_put() to drop reference in returned object. */
 ldmsd_cfgobj_sampler_t ldmsd_sampler_find_get(const char *name);
