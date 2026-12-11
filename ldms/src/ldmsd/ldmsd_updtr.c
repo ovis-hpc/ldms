@@ -1098,16 +1098,25 @@ int ldmsd_updtr_del(const char *updtr_name, ldmsd_sec_ctxt_t ctxt)
 	}
 
 	/*
-	 * Check that only 'init', 'find', and 'cfgobj_tree' references
-	 * remain. The references on our producers are put back in
-	 * ldmsd_updtr___del(), so a failed delete leaves the updater intact.
+	 * Nothing links to an updater, so a stopped updater can always be
+	 * deleted. Updates still in flight hold "update_ctxt" references;
+	 * the updater is freed when the last one completes.
 	 */
-	if (ldmsd_cfgobj_refcount(&updtr->obj) > 3) {
-		rc = EBUSY;
+	rc = ldmsd_cfgobj_unpublish(&updtr->obj);
+	if (rc)
 		goto out_1;
+	/*
+	 * Release our producers now rather than in ldmsd_updtr___del(),
+	 * which may run much later, so that they can be deleted. The
+	 * updater is stopped, so no task is scheduling updates from the
+	 * list, and in-flight updates do not use it. The deleted flag keeps
+	 * the list from being refilled.
+	 */
+	struct rbn *rbn;
+	while ((rbn = rbt_min(&updtr->prdcr_tree))) {
+		rbt_del(&updtr->prdcr_tree, rbn);
+		prdcr_ref_free(container_of(rbn, struct ldmsd_prdcr_ref, rbn));
 	}
-
-	rbt_del(cfgobj_trees[LDMSD_CFGOBJ_UPDTR], &updtr->obj.rbn);
 	ldmsd_updtr_put(updtr, "cfgobj_tree"); /* tree reference */
 	ldmsd_updtr_put(updtr, "init"); /* create reference */
 	rc = 0;
@@ -1128,6 +1137,11 @@ int __ldmsd_updtr_start(ldmsd_updtr_t updtr, ldmsd_sec_ctxt_t ctxt)
 	rc = ldmsd_cfgobj_access_check(&updtr->obj, 0222, ctxt);
 	if (rc)
 		goto out;
+	/* The caller may have found the updater before it was deleted. */
+	if (ldmsd_cfgobj_is_deleted(&updtr->obj)) {
+		rc = ENOENT;
+		goto out;
+	}
 	if (updtr->state != LDMSD_UPDTR_STATE_STOPPED) {
 		rc = EBUSY;
 		goto out;
@@ -1526,6 +1540,14 @@ int __ldmsd_updtr_prdcr_add(ldmsd_updtr_t updtr, ldmsd_prdcr_t prdcr)
 	ldmsd_prdcr_ref_t ref;
 
 	ldmsd_updtr_lock(updtr);
+	/*
+	 * The caller may have found the updater before it was deleted; do
+	 * not add to a list that ldmsd_updtr_del() has drained.
+	 */
+	if (ldmsd_cfgobj_is_deleted(&updtr->obj)) {
+		rc = ENOENT;
+		goto out;
+	}
 	ref = prdcr_ref_find(updtr, prdcr->obj.name);
 	if (ref) {
 		rc = EEXIST;
@@ -1562,6 +1584,13 @@ int ldmsd_updtr_prdcr_add(const char *updtr_name, const char *prdcr_regex,
 	rc = ldmsd_cfgobj_access_check(&updtr->obj, 0222, ctxt);
 	if (rc)
 		goto out_1;
+	if (ldmsd_cfgobj_is_deleted(&updtr->obj)) {
+		/* Found before a concurrent delete; see above. */
+		sprintf(rep_buf, "The updater specified does not "
+						"exist\n");
+		rc = ENOENT;
+		goto out_1;
+	}
 	if (updtr->state != LDMSD_UPDTR_STATE_STOPPED) {
 		sprintf(rep_buf, "Configuration changes cannot be made "
 				"while the updater is running\n");
