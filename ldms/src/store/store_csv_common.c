@@ -436,11 +436,12 @@ struct swap_data {
 };
 #endif
 
-static int config_buffer(const char *bs, const char *bt, int *rbs, int *rbt, const char *k) {
+static int config_buffer(const char *bs, const char *bt, int *rbs, int *rbt, const char *k,
+			 struct csv_plugin_static *cps) {
 	int tempbs;
 	int tempbt;
 	if (!rbs || !rbt) {
-		ovis_log(PG.mylog, OVIS_LERROR,
+		ovis_log(cps->mylog, OVIS_LERROR,
 		       "%s: config_buffer: bad arguments\n", __FILE__);
 		return EINVAL;
 	}
@@ -452,7 +453,7 @@ static int config_buffer(const char *bs, const char *bt, int *rbs, int *rbt, con
 	}
 
 	if (!bs && bt){
-		ovis_log(PG.mylog, OVIS_LERROR,
+		ovis_log(cps->mylog, OVIS_LERROR,
 		       "%s: Cannot have buffer type without buffer for %s\n",
 		       __FILE__, k);
 		return EINVAL;
@@ -460,14 +461,14 @@ static int config_buffer(const char *bs, const char *bt, int *rbs, int *rbt, con
 
 	tempbs = atoi(bs);
 	if (tempbs < 0){
-		ovis_log(PG.mylog, OVIS_LERROR,
+		ovis_log(cps->mylog, OVIS_LERROR,
 		       "%s: Bad val for buffer %d of %s\n",
 		       __FILE__, tempbs, k);
 		return EINVAL;
 	}
 	if ((tempbs == 0) || (tempbs == 1)){
 		if (bt){
-			ovis_log(PG.mylog, OVIS_LERROR,
+			ovis_log(cps->mylog, OVIS_LERROR,
 			       "%s: Cannot have no/autobuffer with buffer type for %s\n",
 			       __FILE__, k);
 			return EINVAL;
@@ -479,7 +480,7 @@ static int config_buffer(const char *bs, const char *bt, int *rbs, int *rbt, con
 	}
 
 	if (!bt){
-		ovis_log(PG.mylog, OVIS_LERROR,
+		ovis_log(cps->mylog, OVIS_LERROR,
 		       "%s: Cannot have buffer size with no buffer type for %s\n",
 		       __FILE__,  k);
 		return EINVAL;
@@ -487,7 +488,7 @@ static int config_buffer(const char *bs, const char *bt, int *rbs, int *rbt, con
 
 	tempbt = atoi(bt);
 	if ((tempbt != 3) && (tempbt != 4)){
-		ovis_log(PG.mylog, OVIS_LERROR, "%s: Invalid buffer type %d for %s\n",
+		ovis_log(cps->mylog, OVIS_LERROR, "%s: Invalid buffer type %d for %s\n",
 		       __FILE__, tempbt, k);
 		return EINVAL;
 	}
@@ -1101,7 +1102,7 @@ int open_store_common(struct plugattr *pa, struct csv_store_handle_common *s_han
 	const char *value = ldmsd_plugattr_value(pa, "buffer", k);
 	const char *bvalue = ldmsd_plugattr_value(pa, "buffertype", k);
 	int buf = 1, buft = 0;
-	rc = config_buffer(value, bvalue, &buf, &buft, k);
+	rc = config_buffer(value, bvalue, &buf, &buft, k, cps);
 	if (rc) {
 		return rc;
 	}
