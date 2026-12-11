@@ -6738,9 +6738,20 @@ static int __greeting_path_req_handler(ldmsd_req_ctxt_t reqc)
 			return ENOMEM;
 		}
 		ldmsd_prdcr_lock(prdcr);
+		if (prdcr->conn_state != LDMSD_PRDCR_STATE_CONNECTED) {
+			/* No xprt to forward the request on. */
+			ldmsd_prdcr_unlock(prdcr);
+			ldmsd_prdcr_put(prdcr, "iter");
+			free(ctxt);
+			reqc->errcode = ENOTCONN;
+			ldmsd_send_req_response(reqc, "The first producer is not connected.");
+			return 0;
+		}
+		req_ctxt_tree_lock(); /* required by alloc_req_cmd_ctxt() */
 		rcmd = alloc_req_cmd_ctxt(prdcr->xprt, ldms_xprt_msg_max(prdcr->xprt),
 						LDMSD_GREETING_REQ, reqc,
 						__greeting_path_resp_handler, ctxt);
+		req_ctxt_tree_unlock();
 		ldmsd_prdcr_unlock(prdcr);
 		ldmsd_prdcr_put(prdcr, "iter");
 		if (!rcmd) {
