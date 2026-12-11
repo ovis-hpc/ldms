@@ -7273,7 +7273,6 @@ struct op_summary {
 	uint64_t op_max_us;
 	struct ldms_xprt_stats_s *op_max_ep;
 	uint64_t op_mean_us;
-	struct ovis_histogram hist; /* Aggregate histogram across all endpoints */
 };
 
 #define __APPEND_SZ 4096
@@ -7372,6 +7371,7 @@ static char *__xprt_stats_as_json(size_t *json_sz, int level)
 	struct ldms_xprt_stats_result *res = NULL;
 	struct ldms_xprt_stats_s *rent, *ep_res;
 	ldms_xprt_op_histogram_t op_hist = NULL;
+	jbuf_t jbuf = NULL;
 	int i;
 
 
@@ -7391,10 +7391,8 @@ static char *__xprt_stats_as_json(size_t *json_sz, int level)
 	s = buff;
 
 	memset(op_sum, 0, sizeof(op_sum));
-	for (op_e = 0; op_e < LDMS_XPRT_OP_COUNT; op_e++) {
+	for (op_e = 0; op_e < LDMS_XPRT_OP_COUNT; op_e++)
 		op_sum[op_e].op_min_us = LLONG_MAX;
-		ovis_histogram_init(&op_sum[op_e].hist, 0, 0, 0);
-	}
 
 	__APPEND("{");
 	__APPEND(" \"level\" : %d,", level);
@@ -7406,6 +7404,7 @@ static char *__xprt_stats_as_json(size_t *json_sz, int level)
 		rc = errno;
 		ovis_log(config_log, OVIS_LERROR, "Failed to obtain transport statistics. Error %d.\n", rc);
 		free(buff);
+		ldms_xprt_histogram_free(op_hist);
 		return NULL;
 	}
 
@@ -7531,11 +7530,12 @@ static char *__xprt_stats_as_json(size_t *json_sz, int level)
 		if (jdoc && op_hist) {
 			json_entity_t hist_dict = ovis_histogram2dict(jdoc, &op_hist[op_e].hist);
 			if (hist_dict) {
-				jbuf_t jbuf = json_entity_dump(NULL, hist_dict);
+				jbuf = json_entity_dump(NULL, hist_dict);
 				json_doc_free(jdoc);
 				if (jbuf) {
 					__APPEND("    \"hist\": %s\n", jbuf->buf);
 					jbuf_free(jbuf);
+					jbuf = NULL;
 				} else {
 					__APPEND("    \"hist\": null\n");
 				}
@@ -7560,6 +7560,9 @@ static char *__xprt_stats_as_json(size_t *json_sz, int level)
 	ldms_xprt_histogram_free(op_hist);
 	return buff;
 __APPEND_ERR:
+	if (jbuf)
+		jbuf_free(jbuf);
+	free(buff);
 	if (res)
 		ldms_xprt_stats_result_free(res);
 	if (op_hist)
