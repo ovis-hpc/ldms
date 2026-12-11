@@ -662,8 +662,19 @@ static void __send_advertisement(ldmsd_prdcr_t prdcr)
 								"Error %d\n", rc);
 		goto err;
 	}
+	/* Advertise the port of the first listener. */
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_LISTEN);
 	l = (ldmsd_listen_t)ldmsd_cfgobj_first(LDMSD_CFGOBJ_LISTEN);
-	snprintf(lport, 10, "%d", l->port_no);
+	if (l) {
+		snprintf(lport, 10, "%d", l->port_no);
+		ldmsd_cfgobj_put(&l->obj, "iter");
+	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_LISTEN);
+	if (!l) {
+		ovis_log(NULL, OVIS_LERROR, "Failed to construct an advertisement. " \
+					"The daemon has no listening port.\n");
+		goto err;
+	}
 	rc = ldmsd_req_cmd_attr_append_str(rcmd, LDMSD_ATTR_PORT, lport);
 	if (rc) {
 		ovis_log(NULL, OVIS_LERROR, "Failed to cosntruct an advertisement. " \
