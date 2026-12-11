@@ -1711,16 +1711,28 @@ ldmsd_prdcr_set_t ldmsd_prdcr_set_next_by_hint(ldmsd_prdcr_set_t prd_set)
 	return LIST_NEXT(prd_set, updt_hint_entry);
 }
 
-/* Must be called with strgp lock held. */
+/*
+ * Apply the state of \p strgp to the producer sets of the producers that
+ * match its producer list (see __ldmsd_strgp_start()).
+ *
+ * Must be called without the strgp lock, and with the strgp STARTING or
+ * STOPPING, which keeps its producer list from changing. The lock order
+ * is PRDCR tree -> producer -> producer set -> STRGP tree -> strgp, so
+ * first collect the producer sets, each with a reference, under the
+ * PRDCR tree and producer locks; then update each one under its own lock
+ * and the strgp lock.
+ */
 void ldmsd_prdcr_update(ldmsd_strgp_t strgp)
 {
-	/*
-	 * For each producer with a name that matches the storage
-	 * policy's regex list, add a reference to this storage policy
-	 * to each producer set matching the schema name
-	 */
-	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR);
+	struct prdset_ent {
+		ldmsd_prdcr_set_t prd_set;
+		LIST_ENTRY(prdset_ent) entry;
+	} *ent;
+	LIST_HEAD(, prdset_ent) prdset_list = LIST_HEAD_INITIALIZER(prdset_list);
 	ldmsd_prdcr_t prdcr;
+	ldmsd_prdcr_set_t prd_set;
+
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR);
 	for (prdcr = ldmsd_prdcr_first(); prdcr; prdcr = ldmsd_prdcr_next(prdcr)) {
 		int rc;
 		ldmsd_name_match_t match = ldmsd_strgp_prdcr_first(strgp);
@@ -1733,27 +1745,42 @@ void ldmsd_prdcr_update(ldmsd_strgp_t strgp)
 			continue;
 
 		ldmsd_prdcr_lock(prdcr);
-		/*
-		 * For each producer set matching our schema, add our policy
-		 */
-		ldmsd_prdcr_set_t prd_set;
 		for (prd_set = ldmsd_prdcr_set_first(prdcr);
 		     prd_set; prd_set = ldmsd_prdcr_set_next(prd_set)) {
-			ldmsd_strgp_unlock(strgp);
-			pthread_mutex_lock(&prd_set->lock);
-			if (prd_set->state < LDMSD_PRDCR_SET_STATE_READY) {
-				ldmsd_strgp_lock(strgp);
-				pthread_mutex_unlock(&prd_set->lock);
+			ent = malloc(sizeof(*ent));
+			if (!ent) {
+				ovis_log(prdcr_log, OVIS_LCRIT,
+					 "strgp '%s': memory allocation failure "
+					 "applying its state to producer set '%s'\n",
+					 strgp->obj.name, prd_set->inst_name);
 				continue;
 			}
-
-			ldmsd_strgp_lock(strgp);
-			ldmsd_strgp_update_prdcr_set(strgp, prd_set);
-			pthread_mutex_unlock(&prd_set->lock);
+			ldmsd_prdcr_set_ref_get(prd_set);
+			ent->prd_set = prd_set;
+			LIST_INSERT_HEAD(&prdset_list, ent, entry);
 		}
 		ldmsd_prdcr_unlock(prdcr);
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
+
+	/*
+	 * For each producer set matching our schema, add or remove our
+	 * policy. A set that is not READY yet is handled by its lookup
+	 * callback (ldmsd_strgp_update()), which sees the new state.
+	 */
+	while ((ent = LIST_FIRST(&prdset_list))) {
+		LIST_REMOVE(ent, entry);
+		prd_set = ent->prd_set;
+		free(ent);
+		pthread_mutex_lock(&prd_set->lock);
+		if (prd_set->state >= LDMSD_PRDCR_SET_STATE_READY) {
+			ldmsd_strgp_lock(strgp);
+			ldmsd_strgp_update_prdcr_set(strgp, prd_set);
+			ldmsd_strgp_unlock(strgp);
+		}
+		pthread_mutex_unlock(&prd_set->lock);
+		ldmsd_prdcr_set_ref_put(prd_set);
+	}
 }
 
 /*
