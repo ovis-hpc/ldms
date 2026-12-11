@@ -552,32 +552,99 @@ static void resp_generic(ldmsd_req_hdr_t resp, size_t len, uint32_t rsp_err)
 	}
 }
 
+/* Return the number \p name in dict \p d, or \p dflt if it is missing. */
+static double __json_num_get(json_entity_t d, const char *name, double dflt)
+{
+	json_entity_t v = json_value_find(d, name);
+	if (!v)
+		return dflt;
+	switch (json_entity_type(v)) {
+	case JSON_INT_VALUE:
+		return (double)json_value_int(v);
+	case JSON_FLOAT_VALUE:
+		return json_value_float(v);
+	default:
+		return dflt;
+	}
+}
+
+static const char *__json_cstr_get(json_entity_t d, const char *name)
+{
+	json_entity_t v = json_value_find(d, name);
+	const char *s;
+	if (!v)
+		return "-";
+	s = json_value_cstr(v);
+	return s ? s : "-";
+}
+
+/* Print one of the thread lists in a thread_stats response. */
+static void __thread_list_print(json_entity_t stats, const char *key,
+				const char *title, int is_io)
+{
+	json_entity_t list, e;
+	double util;
+
+	list = json_value_find(stats, key);
+	if (!list || json_entity_type(list) != JSON_LIST_VALUE)
+		return;
+	if (0 == json_list_len(list)) {
+		printf("%s: None\n\n", title);
+		return;
+	}
+	e = json_item_first(list);
+	printf("%s (Utilization of the last %.0f sec)\n", title,
+	       (json_entity_type(e) == JSON_DICT_VALUE) ?
+	       __json_num_get(e, "refresh_us", 0) / 1000000.0 : 0.0);
+	if (is_io) {
+		printf("%-15s %-20s %-12s %-16s %-12s\n",
+		       "Thread ID", "Name", "Utilization",
+		       "Send Queue Size", "Num of EPs");
+		printf("--------------- -------------------- ------------ "
+		       "---------------- ------------\n");
+	} else {
+		printf("%-15s %-20s %-12s %-12s\n",
+		       "Thread ID", "Name", "Utilization", "Event Counts");
+		printf("--------------- -------------------- ------------ "
+		       "------------\n");
+	}
+	for (; e; e = json_item_next(e)) {
+		if (json_entity_type(e) != JSON_DICT_VALUE)
+			continue;
+		printf("%-15.0f %-20s ", __json_num_get(e, "tid", -1),
+		       __json_cstr_get(e, "name"));
+		util = __json_num_get(e, "utilization", -1);
+		if (util < 0)
+			printf("%12s ", "-");
+		else
+			printf("%11.4f%% ", util * 100);
+		if (is_io)
+			printf("%16.0f %12.0f\n", __json_num_get(e, "sq_sz", 0),
+			       __json_num_get(e, "n_eps", 0));
+		else
+			printf("%12.0f\n", __json_num_get(e, "ev_cnt", 0));
+	}
+	printf("\n");
+}
+
+/*
+ * Print a thread_stats response, also embedded in daemon_status. See the
+ * "Thread Statistics Handler" comment in ldmsd_request.c for the format.
+ */
 static int __thread_stats_print(json_entity_t stats)
 {
-	json_entity_t entries, e, u;
-	if (json_entity_type(stats) != JSON_DICT_VALUE) {
+	if (!stats || json_entity_type(stats) != JSON_DICT_VALUE) {
 		printf("Unrecognized thread stats format\n");
 		return EINVAL;
 	}
-
-	printf("%-16s %-12s %-12s\n", "Name", "Samples", "Utilization");
-	printf("---------------- ------------ ------------\n");
-	entries = json_value_find(stats, "entries");
-	if (json_entity_type(entries) != JSON_LIST_VALUE) {
-		printf("Unrecognized thread stats format\n");
-		return EINVAL;
-	}
-
-	for (e = json_item_first(entries); e; e = json_item_next(e)) {
-		printf("%16s %12ld ",
-				json_value_cstr(json_value_find(e, "name")),
-				json_value_int(json_value_find(e, "sample_count")));
-		u = json_value_find(e, "utilization");
-		if (json_entity_type(u) == JSON_INT_VALUE)
-			printf("%12ld\n", json_value_int(u));
-		else
-			printf("%12g\n", json_value_float(u));
-	}
+	__thread_list_print(stats, "worker_threads",
+			    "LDMSD Worker Thread Statistics", 0);
+	__thread_list_print(stats, "xthreads",
+			    "Exclusive Worker Thread Statistics", 0);
+	__thread_list_print(stats, "storage threads",
+			    "LDMSD Storage Worker Thread Statistics", 0);
+	__thread_list_print(stats, "io_threads",
+			    "IO Thread Statistics", 1);
 	return 0;
 }
 
@@ -1928,21 +1995,19 @@ static void resp_thread_stats(ldmsd_req_hdr_t resp, size_t len, uint32_t rsp_err
 	}
 
 	int rc;
-	json_entity_t stats;
-	json_doc_t jdoc;
+	json_doc_t jdoc = NULL;
 
 	ldmsd_req_attr_t attr = ldmsd_first_attr(resp);
 	if (!attr->discrim || (attr->attr_id != LDMSD_ATTR_JSON))
 		return;
 
 	rc = json_parse_buffer((char *)attr->attr_value, len, &jdoc);
-	stats = json_doc_root(jdoc);
 	if (rc) {
 		printf("Syntax error parsing JSON string\n");
 		goto out;
 	}
 
-	(void) __thread_stats_print(stats);
+	(void) __thread_stats_print(json_doc_root(jdoc));
 
  out:
 	json_doc_free(jdoc);
