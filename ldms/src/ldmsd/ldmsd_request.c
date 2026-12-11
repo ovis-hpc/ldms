@@ -8504,6 +8504,8 @@ static char * __set_stats_as_json(size_t *json_sz, int is_summary)
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_UPDTR);
 	for (updtr = ldmsd_updtr_first(); updtr;
 			updtr = ldmsd_updtr_next(updtr)) {
+		/* match_list and prdcr_tree are modified under the updater lock. */
+		ldmsd_updtr_lock(updtr);
 		if (!LIST_EMPTY(&updtr->match_list)) {
 			LIST_FOREACH(match, &updtr->match_list, entry) {
 				ldmsd_prdcr_ref_t ref;
@@ -8548,6 +8550,7 @@ static char * __set_stats_as_json(size_t *json_sz, int is_summary)
 				ldmsd_prdcr_unlock(ref->prdcr);
 			}
 		}
+		ldmsd_updtr_unlock(updtr);
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_UPDTR);
 
@@ -9616,21 +9619,31 @@ __upd_time_stats_json_obj(ldmsd_req_ctxt_t reqc, ldmsd_updtr_t updtr,
 	if (rc)
 		return rc;
 
+	/*
+	 * match_list and prdcr_tree are modified, and their entries freed,
+	 * under the updater lock (updtr_prdcr_del, updtr_match_del, and
+	 * updtr_del, which drains prdcr_tree).
+	 */
+	ldmsd_updtr_lock(updtr);
 	if (!summary) {
 		/* Histogram -- only emit if warmup is complete */
 		json_doc_t jdoc = json_doc_new();
-		if (!jdoc)
-			return ENOMEM;
+		if (!jdoc) {
+			rc = ENOMEM;
+			goto out;
+		}
 		json_entity_t hist_dict = ovis_histogram2dict(jdoc, &updtr->hist);
 		if (hist_dict) {
 			jbuf_t jbuf = json_entity_dump(NULL, hist_dict);
 			json_doc_free(jdoc);
-			if (!jbuf)
-				return ENOMEM;
+			if (!jbuf) {
+				rc = ENOMEM;
+				goto out;
+			}
 			rc = linebuf_printf(reqc, "\"histogram\":%s,", jbuf->buf);
 			jbuf_free(jbuf);
 			if (rc)
-				return rc;
+				goto out;
 		} else {
 			json_doc_free(jdoc);
 		}
@@ -9665,6 +9678,7 @@ __upd_time_stats_json_obj(ldmsd_req_ctxt_t reqc, ldmsd_updtr_t updtr,
 	rc = linebuf_printf(reqc, "}");
 
 out:
+	ldmsd_updtr_unlock(updtr);
 	return rc;
 }
 
@@ -10275,8 +10289,11 @@ static void __updtr_time_stats_reset(ldmsd_updtr_t updtr, struct timespec *now)
 	ldmsd_prdcr_t prdcr;
 	ldmsd_prdcr_set_t prdset;
 	const char *str;
-	int have_match = !LIST_EMPTY(&updtr->match_list);
+	int have_match;
 
+	/* The lists are modified under the updater lock. */
+	ldmsd_updtr_lock(updtr);
+	have_match = !LIST_EMPTY(&updtr->match_list);
 	/* A NULL match means that all sets of the producers are reset. */
 	match = have_match ? LIST_FIRST(&updtr->match_list) : NULL;
 	do {
@@ -10307,6 +10324,7 @@ static void __updtr_time_stats_reset(ldmsd_updtr_t updtr, struct timespec *now)
 			match = LIST_NEXT(match, entry);
 	} while (match);
 	ovis_histogram_reset(&updtr->hist);
+	ldmsd_updtr_unlock(updtr);
 }
 
 static int update_time_stats_reset_handler(ldmsd_req_ctxt_t reqc)
