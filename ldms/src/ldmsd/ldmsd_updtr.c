@@ -639,8 +639,19 @@ out:
 	pthread_mutex_unlock(&prd_set->lock);
 	if (ready)
 		ldmsd_prd_set_updtr_task_update(prd_set);
-	if (delete)
-		__prdcr_reset_set(prd_set->prdcr, prd_set);
+	if (delete) {
+		/*
+		 * The set_tree and the hint tree are protected by the
+		 * producer lock. If the producer was stopped or the set was
+		 * deleted while the lookup was in flight, the set was
+		 * already reset; do not reset it again.
+		 */
+		ldmsd_prdcr_t prdcr = prd_set->prdcr;
+		ldmsd_prdcr_lock(prdcr);
+		if (ldmsd_prdcr_set_find(prdcr, prd_set->inst_name) == prd_set)
+			__prdcr_reset_set(prdcr, prd_set);
+		ldmsd_prdcr_unlock(prdcr);
+	}
 	ldmsd_prdcr_set_ref_put(prd_set); /* The ref is taken before calling lookup */
 	return;
 }
