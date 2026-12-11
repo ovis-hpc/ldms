@@ -748,7 +748,6 @@ struct ldmsd_strgp {
 	regex_t schema_regex;
 	char *regex_s;
 
-	int prdset_cnt; /* Number of producer sets strgp stores */
 
 	int row_cache_init;
 	ldmsd_row_cache_t row_cache;
