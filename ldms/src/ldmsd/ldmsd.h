@@ -213,6 +213,21 @@ typedef struct ldmsd_cfgobj {
 	int perm;
 	char *avl_str;
 	char *kvl_str;
+	/*
+	 * The number of configuration links that depend on this object,
+	 * e.g. an updater's producer list entry. Unlike the reference
+	 * count, this does not count transient references (lookups,
+	 * iteration, status requests), so it says whether the object is
+	 * in use. See ldmsd_cfgobj_user_get().
+	 */
+	int users;
+	/*
+	 * Set when the object is removed from its tree. Protected by the
+	 * object lock; it never goes back to 0. A holder of a transient
+	 * reference may still have the object, but must not start it or
+	 * link it into the configuration. See ldmsd_cfgobj_unpublish().
+	 */
+	int deleted;
 } *ldmsd_cfgobj_t;
 
 typedef struct ldmsd_prdcr_stream_s {
@@ -1343,6 +1358,49 @@ ldmsd_cfgobj_t ldmsd_cfgobj_new_with_auth(const char *name,
 		(o); \
 	})
 int ldmsd_cfgobj_refcount(ldmsd_cfgobj_t obj);
+/*
+ * Record that a configuration link depends on \p obj, and take a
+ * reference named \p ref_name for it.
+ *
+ * Returns ENOENT, without taking anything, if \p obj has been deleted.
+ * The check and the increment are done under the object lock, and
+ * ldmsd_cfgobj_unpublish() checks the users and sets the deleted flag
+ * under the same lock, so an object never gains a user after it is
+ * deleted.
+ *
+ * The caller must already hold a reference on \p obj, and must not hold
+ * its lock; use __ldmsd_cfgobj_user_get_locked() if it does.
+ */
+int ldmsd_cfgobj_user_get(ldmsd_cfgobj_t obj, const char *ref_name);
+/* Like ldmsd_cfgobj_user_get(), with the object lock held. */
+int __ldmsd_cfgobj_user_get_locked(ldmsd_cfgobj_t obj, const char *ref_name);
+/*
+ * Undo ldmsd_cfgobj_user_get(); may put the last reference.
+ *
+ * Takes no lock, so it may be called with any lock held, including the
+ * object's own.
+ */
+void ldmsd_cfgobj_user_put(ldmsd_cfgobj_t obj, const char *ref_name);
+/*
+ * Remove \p obj from its tree and mark it deleted, unless it has users.
+ *
+ * Must be called with the type's tree lock and the object lock held.
+ * Returns EBUSY if \p obj has users, ENOENT if it is already being
+ * deleted by ldmsd_cfgobj_rm(), and 0 otherwise. On success, the caller
+ * must put the "cfgobj_tree" reference, and normally "init", after
+ * unlocking.
+ */
+int ldmsd_cfgobj_unpublish(ldmsd_cfgobj_t obj);
+/*
+ * Return non-zero if \p obj has been deleted, i.e. removed from its tree.
+ *
+ * Call with the object locked for an answer that stays valid until it is
+ * unlocked.
+ */
+static inline int ldmsd_cfgobj_is_deleted(ldmsd_cfgobj_t obj)
+{
+	return obj->deleted;
+}
 void ldmsd_cfgobj_put(ldmsd_cfgobj_t obj, const char *ref_name);
 /* On success, the returned object will have a reference set.
    NOTE: The caller must call ldmsd_cfgobj_find_put() to drop the
@@ -1355,7 +1413,7 @@ ldmsd_cfgobj_t ldmsd_cfgobj_first(ldmsd_cfgobj_type_t type);
 ldmsd_cfgobj_t ldmsd_cfgobj_next(ldmsd_cfgobj_t obj);
 int ldmsd_cfgobj_access_check(ldmsd_cfgobj_t obj, int acc, ldmsd_sec_ctxt_t ctxt);
 int ldmsd_cfgobj_add(ldmsd_cfgobj_t obj);
-void ldmsd_cfgobj_rm(ldmsd_cfgobj_t obj);
+int ldmsd_cfgobj_rm(ldmsd_cfgobj_t obj);
 
 /* NOTE: Caller must call ldms_sampler_find_put() to drop reference in returned object. */
 ldmsd_cfgobj_sampler_t ldmsd_sampler_find_get(const char *name);

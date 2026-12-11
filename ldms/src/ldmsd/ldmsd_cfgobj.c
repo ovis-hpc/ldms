@@ -167,12 +167,46 @@ int ldmsd_cfgobj_add(ldmsd_cfgobj_t obj)
 	return rc;
 }
 
-void ldmsd_cfgobj_rm(ldmsd_cfgobj_t obj)
+/*
+ * Remove \p obj from its tree and mark it deleted, regardless of users.
+ * The caller must not hold the object lock or the tree lock.
+ *
+ * Returns ENOENT, and does nothing, if \p obj was already deleted, e.g.
+ * by a concurrent delete request between the publication of a new
+ * object and its constructor's error path.
+ */
+int ldmsd_cfgobj_rm(ldmsd_cfgobj_t obj)
 {
+	int deleted;
+	/*
+	 * Take the locks one after the other, not nested: for samplers,
+	 * the lock order is sampler -> SAMPLER tree (a plugin registers
+	 * sets with its sampler locked), the opposite of the other types.
+	 * Setting deleted first makes ldmsd_cfgobj_unpublish() leave the
+	 * object to us.
+	 */
+	ldmsd_cfgobj_lock(obj);
+	deleted = obj->deleted;
+	obj->deleted = 1;
+	ldmsd_cfgobj_unlock(obj);
+	if (deleted)
+		return ENOENT;
 	pthread_mutex_lock(cfgobj_locks[obj->type]);
 	rbt_del(cfgobj_trees[obj->type], &obj->rbn);
 	pthread_mutex_unlock(cfgobj_locks[obj->type]);
 	ldmsd_cfgobj_put(obj, "cfgobj_tree"); /* from `add` */
+	return 0;
+}
+
+int ldmsd_cfgobj_unpublish(ldmsd_cfgobj_t obj)
+{
+	if (obj->deleted)
+		return ENOENT; /* ldmsd_cfgobj_rm() is removing it */
+	if (__atomic_load_n(&obj->users, __ATOMIC_SEQ_CST))
+		return EBUSY;
+	obj->deleted = 1;
+	rbt_del(cfgobj_trees[obj->type], &obj->rbn);
+	return 0;
 }
 
 /* an interposer to call obj->__del() */
@@ -267,6 +301,38 @@ int ldmsd_cfgobj_refcount(ldmsd_cfgobj_t obj)
 	return obj->ref.ref_count;
 }
 
+int __ldmsd_cfgobj_user_get_locked(ldmsd_cfgobj_t obj, const char *ref_name)
+{
+	if (obj->deleted)
+		return ENOENT;
+	/* Atomic: ldmsd_cfgobj_user_put() decrements without the lock. */
+	__sync_add_and_fetch(&obj->users, 1);
+	ldmsd_cfgobj_get(obj, ref_name);
+	return 0;
+}
+
+int ldmsd_cfgobj_user_get(ldmsd_cfgobj_t obj, const char *ref_name)
+{
+	int rc;
+	ldmsd_cfgobj_lock(obj);
+	rc = __ldmsd_cfgobj_user_get_locked(obj, ref_name);
+	ldmsd_cfgobj_unlock(obj);
+	return rc;
+}
+
+void ldmsd_cfgobj_user_put(ldmsd_cfgobj_t obj, const char *ref_name)
+{
+	/*
+	 * No lock: a decrement cannot let a deleted object gain a user,
+	 * and callers hold other locks (e.g. a producer set lock) that
+	 * may not be taken before the object lock.
+	 */
+	int users = __sync_sub_and_fetch(&obj->users, 1);
+	assert(users >= 0);
+	(void)users;
+	ldmsd_cfgobj_put(obj, ref_name);
+}
+
 /*
  * *** Must be called with `cfgobj_locks[type]` held.
  */
@@ -308,8 +374,9 @@ void ldmsd_cfgobj_put(ldmsd_cfgobj_t obj, const char *ref_name)
 
 void ldmsd_cfgobj_del(ldmsd_cfgobj_t obj)
 {
-	ldmsd_cfgobj_rm(obj);
-	ldmsd_cfgobj_put(obj, "init");
+	/* Whoever removed the object from the tree puts "init". */
+	if (0 == ldmsd_cfgobj_rm(obj))
+		ldmsd_cfgobj_put(obj, "init");
 }
 
 /**
