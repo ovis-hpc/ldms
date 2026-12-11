@@ -256,6 +256,14 @@ ldmsd_sampler_add(const char *cfg_name,
 	ldmsd_cfgobj_sampler_t sampler;
 	char log_name[4096];
 
+	/*
+	 * ldmsd_cfgobj_new_with_auth() locks the new sampler under the
+	 * SAMPLER tree lock, the reverse of the sampler -> SAMPLER tree order
+	 * that plugins use (see ldmsd_cfgobj_rm()). That is safe: nothing can
+	 * hold the lock of an object that is not in the tree yet, and no code
+	 * takes an existing sampler's lock under the tree lock. TSan reports it
+	 * as a lock-order inversion anyway.
+	 */
 	sampler = (void *)ldmsd_cfgobj_new_with_auth(cfg_name,
 					     LDMSD_CFGOBJ_SAMPLER,
 					     sizeof(*sampler),
