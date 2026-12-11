@@ -915,11 +915,12 @@ static ldmsd_req_ctxt_t find_req_ctxt(struct req_ctxt_key *key)
 /* The caller must hold the msg_tree lock. */
 void __free_req_ctxt(ldmsd_req_ctxt_t reqc)
 {
-	rbt_del(&msg_tree, &reqc->rbn);
+	if (reqc->in_tree)
+		rbt_del(&msg_tree, &reqc->rbn);
 	free(reqc->line_buf);
 	ldmsd_msg_buf_free(reqc->_req_buf);
 	ldmsd_msg_buf_free(reqc->rep_buf);
-	if (reqc->xprt->cleanup_fn)
+	if (reqc->xprt && reqc->xprt->cleanup_fn)
 		reqc->xprt->cleanup_fn(reqc->xprt);
 	else
 		free(reqc->xprt);
@@ -971,6 +972,7 @@ ldmsd_req_ctxt_t alloc_req_ctxt(struct req_ctxt_key *key, size_t max_msg_len)
 	reqc->key = *key;
 	rbn_init(&reqc->rbn, &reqc->key);
 	rbt_ins(&msg_tree, &reqc->rbn);
+	reqc->in_tree = 1;
 	return reqc;
  err:
 	__free_req_ctxt(reqc);
@@ -1033,7 +1035,7 @@ ldmsd_req_cmd_t alloc_req_cmd_ctxt(ldms_t ldms,
 err1:
 	free(rcmd);
 err0:
-	free(xprt);
+	free_cfg_xprt_ldms(xprt);
 	return NULL;
 }
 
@@ -1069,6 +1071,12 @@ void ldmsd_req_cmd_free(ldmsd_req_cmd_t rcmd)
 	req_ctxt_tree_lock();
 	free_req_cmd_ctxt(rcmd);
 	req_ctxt_tree_unlock();
+}
+
+void ldmsd_req_cmd_cancel_fn_set(ldmsd_req_cmd_t rcmd,
+				 ldmsd_req_cancel_fn cancel_handler)
+{
+	rcmd->cancel_handler = cancel_handler;
 }
 
 static int string2attr_list(char *str, struct attr_value_list **__av_list,
@@ -1491,6 +1499,15 @@ int ldmsd_process_config_request(ldmsd_cfg_xprt_t xprt, ldmsd_req_hdr_t request,
 			goto oom;
 		}
 		memcpy(reqc->xprt, xprt, sizeof(*xprt));
+		if (LDMSD_CFG_TYPE_LDMS == xprt->type) {
+			/*
+			 * A reply may be sent after the transport is terminated,
+			 * e.g. by a command forwarded for this request, so hold
+			 * a reference until reqc is freed.
+			 */
+			ldms_xprt_get(xprt->ldms.ldms, "cfg_xprt");
+			reqc->xprt->cleanup_fn = free_cfg_xprt_ldms;
+		}
 	} else {
 		reqc = find_req_ctxt(&key);
 		if (!reqc) {
@@ -1517,6 +1534,9 @@ int ldmsd_process_config_request(ldmsd_cfg_xprt_t xprt, ldmsd_req_hdr_t request,
 	 * in case _req_buf->buf was re-alloc'ed.
 	 */
 	reqc->req_buf = reqc->_req_buf->buf;
+	if (ntohl(request->flags) & LDMSD_REQ_EOM_F)
+		/* From here on we put our reference ourselves (put_reqc). */
+		reqc->eom_rcvd = 1;
 	req_ctxt_tree_unlock();
 
 	if (0 == (ntohl(request->flags) & LDMSD_REQ_EOM_F))
@@ -1528,8 +1548,9 @@ int ldmsd_process_config_request(ldmsd_cfg_xprt_t xprt, ldmsd_req_hdr_t request,
 	if (!rc) {
 		char *errstr = "LDMSD received a bad request.";
 		ovis_log(config_log, OVIS_LERROR, "%s\n", errstr);
+		rc = EINVAL;
 		ldmsd_send_error_reply(xprt, key.msg_no, rc, errstr, strlen(errstr)+1);
-		goto err_out;
+		goto put_reqc;
 	}
 
 	/* Convert the request byte order from network to host */
@@ -1562,8 +1583,11 @@ int ldmsd_process_config_request(ldmsd_cfg_xprt_t xprt, ldmsd_req_hdr_t request,
 	}
 
 put_reqc:
-	if (xprt != reqc->xprt)
+	if (xprt != reqc->xprt) {
+		ldmsd_cfg_cleanup_fn_t cleanup_fn = xprt->cleanup_fn;
 		memcpy(xprt, reqc->xprt, sizeof(*xprt));
+		xprt->cleanup_fn = cleanup_fn;
+	}
 
 	req_ctxt_tree_lock();
 	req_ctxt_ref_put(reqc);
@@ -1633,25 +1657,36 @@ int ldmsd_process_config_response(ldmsd_cfg_xprt_t xprt, ldmsd_req_hdr_t respons
 	 */
 	reqc->req_buf = reqc->_req_buf->buf;
 
-	req_ctxt_tree_unlock();
-
-	if (0 == (ntohl(response->flags) & LDMSD_REQ_EOM_F))
+	if (0 == (ntohl(response->flags) & LDMSD_REQ_EOM_F)) {
 		/* Not the end of the message */
+		req_ctxt_tree_unlock();
 		goto out;
+	}
+	/*
+	 * The whole response is here. Take the command out of the tree so
+	 * that ldmsd_xprt_term() does not also cancel and free it.
+	 */
+	rbt_del(&msg_tree, &reqc->rbn);
+	reqc->in_tree = 0;
+	req_ctxt_tree_unlock();
+	rcmd = (ldmsd_req_cmd_t)reqc->ctxt;
 
 	/* Validate the request */
 	rc = validate_ldmsd_req((ldmsd_req_hdr_t)reqc->req_buf);
 	if (!rc) {
 		char *errstr = "LDMSD received a bad response.";
 		ovis_log(config_log, OVIS_LERROR, "%s\n", errstr);
-		goto err_out;
+		rc = EBADMSG;
+		if (rcmd->cancel_handler)
+			rcmd->cancel_handler(rcmd, rc);
+		goto free_rcmd;
 	}
 
 	/* Convert the request byte order from network to host */
 	ldmsd_ntoh_req_msg((ldmsd_req_hdr_t)reqc->req_buf);
-	rcmd = (ldmsd_req_cmd_t)reqc->ctxt;
 	rc = ldmsd_handle_response(rcmd);
 
+ free_rcmd:
 	req_ctxt_tree_lock();
 	free_req_cmd_ctxt(rcmd);
 	req_ctxt_tree_unlock();
@@ -2508,9 +2543,23 @@ static int __on_stream_status_resp(ldmsd_req_cmd_t rcmd)
 	return rc;
 }
 
+/* The producer disconnected before it responded. */
+static void __on_stream_status_cancel(ldmsd_req_cmd_t rcmd, int reason)
+{
+	struct prdcr_stream_status_ctxt *ctxt = rcmd->ctxt;
+	struct pstream_status_regex_ctxt *base = ctxt->base;
+
+	ovis_log(config_log, OVIS_LINFO, "prdcr_stream_status: no response "
+		 "from producer '%s': %s\n", ctxt->pname, STRERROR(reason));
+	free(ctxt->pname);
+	free(ctxt);
+	/* rcmd holds a reference on the original request until it is freed. */
+	__pstream_status_put(base, rcmd->org_reqc);
+}
+
 /*
  * Forward the request to \p prdcr. Returns 0 if it was sent, in which case
- * the response callback drops the pending count taken here.
+ * the response or cancel callback drops the pending count taken here.
  */
 static int __prdcr_stream_status(ldmsd_prdcr_t prdcr, ldmsd_req_ctxt_t oreqc,
 				struct pstream_status_regex_ctxt *base)
@@ -2544,6 +2593,7 @@ static int __prdcr_stream_status(ldmsd_prdcr_t prdcr, ldmsd_req_ctxt_t oreqc,
 		rc = errno ? errno : ENOMEM;
 		goto err_pending;
 	}
+	ldmsd_req_cmd_cancel_fn_set(rcmd, __on_stream_status_cancel);
 	rc = ldmsd_req_cmd_attr_term(rcmd);
 	if (rc)
 		goto err_pending;
@@ -2551,14 +2601,18 @@ static int __prdcr_stream_status(ldmsd_prdcr_t prdcr, ldmsd_req_ctxt_t oreqc,
 	return 0;
 
  err_pending:
+	/*
+	 * Free rcmd under the producer lock, so that a disconnect
+	 * (ldmsd_xprt_term()) cannot also cancel it.
+	 */
+	if (rcmd)
+		ldmsd_req_cmd_free(rcmd);
 	/* The handler still holds its count, so this is not the last. */
 	pthread_mutex_lock(&base->lock);
 	base->pending--;
 	pthread_mutex_unlock(&base->lock);
  err:
 	ldmsd_prdcr_unlock(prdcr);
-	if (rcmd)
-		ldmsd_req_cmd_free(rcmd);
 	free(ctxt->pname);
 	free(ctxt);
 	return rc;
@@ -6708,6 +6762,15 @@ static int __greeting_path_resp_handler(ldmsd_req_cmd_t rcmd)
 	return 0;
 }
 
+/* The first producer disconnected before it responded. */
+static void __greeting_path_cancel(ldmsd_req_cmd_t rcmd, int reason)
+{
+	rcmd->org_reqc->errcode = reason;
+	ldmsd_send_req_response(rcmd->org_reqc,
+			"The first producer disconnected before it responded.");
+	free(rcmd->ctxt);
+}
+
 static int __greeting_path_req_handler(ldmsd_req_ctxt_t reqc)
 {
 	ldmsd_prdcr_t prdcr;
@@ -6751,15 +6814,21 @@ static int __greeting_path_req_handler(ldmsd_req_ctxt_t reqc)
 		rcmd = alloc_req_cmd_ctxt(prdcr->xprt, ldms_xprt_msg_max(prdcr->xprt),
 						LDMSD_GREETING_REQ, reqc,
 						__greeting_path_resp_handler, ctxt);
+		if (rcmd)
+			ldmsd_req_cmd_cancel_fn_set(rcmd, __greeting_path_cancel);
 		req_ctxt_tree_unlock();
-		ldmsd_prdcr_unlock(prdcr);
-		ldmsd_prdcr_put(prdcr, "iter");
 		if (!rcmd) {
+			ldmsd_prdcr_unlock(prdcr);
+			ldmsd_prdcr_put(prdcr, "iter");
 			reqc->errcode = ENOMEM;
 			ldmsd_send_req_response(reqc, "Out of Memory");
 			free(ctxt);
 			return 0;
 		}
+		/*
+		 * Send under the producer lock: a disconnect cancels and frees
+		 * rcmd (ldmsd_xprt_term() under the producer lock).
+		 */
 		attr.attr_id = LDMSD_ATTR_PATH;
 		attr.attr_len = 0;
 		attr.discrim = 1;
@@ -6770,6 +6839,8 @@ static int __greeting_path_req_handler(ldmsd_req_ctxt_t reqc)
 		__ldmsd_append_buffer(rcmd->reqc, (char *)&attr.discrim,
 					sizeof(attr.discrim), LDMSD_REQ_EOM_F,
 						LDMSD_REQ_TYPE_CONFIG_CMD);
+		ldmsd_prdcr_unlock(prdcr);
+		ldmsd_prdcr_put(prdcr, "iter");
 	}
 	return 0;
 }
@@ -9096,20 +9167,65 @@ void ldmsd_xprt_term(ldms_t x)
 	}
 	__RSE_rbt_unlock();
 
-	/* Free outstanding configuration requests */
-	req_ctxt_tree_lock();
+	/*
+	 * Clean up the outstanding configuration requests on \c x.
+	 *
+	 * Requests received on \c x (REQ_CTXT_KEY_F_REM_REQ) are taken out
+	 * of the tree, since no more of them can arrive. A request still
+	 * being received holds the reference that ldmsd_process_config_request()
+	 * would have put, so put it here. A request that was received whole is
+	 * referenced only by whoever is still using it (e.g. a command
+	 * forwarded for it), which puts it when done.
+	 *
+	 * Requests we sent on \c x (REQ_CTXT_KEY_F_LOC_REQ) will never get
+	 * a response. Each belongs to an ldmsd_req_cmd, which may also hold a
+	 * reference on the request it was forwarded for. If the command has a
+	 * cancel callback, collect it, call the callback without the msg_tree
+	 * lock (it may reply to the original request), and free the command
+	 * with free_req_cmd_ctxt() so that every reference is put. A command
+	 * without a cancel callback is left for its creator to free.
+	 */
+	TAILQ_HEAD(, ldmsd_req_cmd) cancel_list = TAILQ_HEAD_INITIALIZER(cancel_list);
+	ldmsd_req_cmd_t rcmd;
 	ldmsd_req_ctxt_t reqc;
+	uint64_t conn_id = ldms_xprt_conn_id(x);
+	req_ctxt_tree_lock();
 	rbn = rbt_min(&msg_tree);
 	while (rbn) {
 		struct rbn *next_rbn = rbn_succ(rbn);
 		reqc = container_of(rbn, struct ldmsd_req_ctxt, rbn);
-		if (reqc->key.flags != REQ_CTXT_KEY_F_CFGFILE) {
-			if (reqc->key.conn_id == ldms_xprt_conn_id(x))
-				__free_req_ctxt(reqc);
+		if (reqc->key.conn_id != conn_id)
+			goto next;
+		switch (reqc->key.flags) {
+		case REQ_CTXT_KEY_F_LOC_REQ:
+			rcmd = reqc->ctxt;
+			if (!rcmd->cancel_handler)
+				break;
+			/* So that a late response cannot find it. */
+			rbt_del(&msg_tree, &reqc->rbn);
+			reqc->in_tree = 0;
+			TAILQ_INSERT_TAIL(&cancel_list, rcmd, term_entry);
+			break;
+		case REQ_CTXT_KEY_F_REM_REQ:
+			rbt_del(&msg_tree, &reqc->rbn);
+			reqc->in_tree = 0;
+			if (!reqc->eom_rcvd)
+				req_ctxt_ref_put(reqc);
+			break;
+		default:
+			break;
 		}
+	next:
 		rbn = next_rbn;
 	}
 	req_ctxt_tree_unlock();
+
+	while ((rcmd = TAILQ_FIRST(&cancel_list))) {
+		TAILQ_REMOVE(&cancel_list, rcmd, term_entry);
+		if (rcmd->cancel_handler)
+			rcmd->cancel_handler(rcmd, ENOTCONN);
+		ldmsd_req_cmd_free(rcmd);
+	}
 }
 
 int ldmsd_auth_opt_add(struct attr_value_list *auth_attrs, char *name, char *val)

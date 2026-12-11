@@ -499,6 +499,14 @@ static int __on_subs_resp(ldmsd_req_cmd_t rcmd)
 	return 0;
 }
 
+/*
+ * The producer disconnected before responding. Nothing to clean up; having
+ * a cancel callback lets ldmsd_xprt_term() free the command.
+ */
+static void __on_req_cancel(ldmsd_req_cmd_t rcmd, int reason)
+{
+}
+
 static int __prdcr_stream_subscribe(ldmsd_prdcr_t prdcr, const char *stream);
 
 /* Send subscribe request to peer */
@@ -644,6 +652,7 @@ static void __send_advertisement(ldmsd_prdcr_t prdcr)
 		ovis_log(NULL, OVIS_LCRIT, "Memory allocation failure.\n");
 		goto out;
 	}
+	ldmsd_req_cmd_cancel_fn_set(rcmd, __on_req_cancel);
 	rc = ldmsd_req_cmd_attr_append_str(rcmd, LDMSD_ATTR_NAME, prdcr->obj.name);
 	if (rc) {
 		ovis_log(NULL, OVIS_LERROR, "Failed to construct an advertisement. " \
@@ -1383,6 +1392,7 @@ static int __prdcr_stream_subscribe(ldmsd_prdcr_t prdcr, const char *stream)
 		rc = errno;
 		if (!rcmd)
 			goto rcmd_err;
+		ldmsd_req_cmd_cancel_fn_set(rcmd, __on_req_cancel);
 		rc = ldmsd_req_cmd_attr_append_str(rcmd, LDMSD_ATTR_NAME, stream);
 		if (rc)
 			goto rcmd_err;
@@ -1550,6 +1560,7 @@ int ldmsd_prdcr_stream_unsubscribe(ldmsd_prdcr_t prdcr, const char *stream)
 		rc = errno;
 		if (!rcmd)
 			goto rcmd_err;
+		ldmsd_req_cmd_cancel_fn_set(rcmd, __on_req_cancel);
 		rc = ldmsd_req_cmd_attr_append_str(rcmd, LDMSD_ATTR_NAME, stream);
 		if (rc)
 			goto rcmd_err;
@@ -1562,9 +1573,10 @@ int ldmsd_prdcr_stream_unsubscribe(ldmsd_prdcr_t prdcr, const char *stream)
 	return rc;
 
  rcmd_err:
-	ldmsd_prdcr_unlock(prdcr);
+	/* Free rcmd under the producer lock; see ldmsd_req_cmd_cancel_fn_set(). */
 	if (rcmd)
 		ldmsd_req_cmd_free(rcmd);
+	ldmsd_prdcr_unlock(prdcr);
 	return rc;
 }
 
