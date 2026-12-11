@@ -96,6 +96,7 @@ void ldmsd_strgp___del(ldmsd_cfgobj_t obj)
 	if (strgp->decomp_path)
 		free(strgp->decomp_path);
 	free(strgp->digest);
+	ovis_histogram_destroy(&strgp->hist_store_time);
 	ldmsd_cfgobj___del(obj);
 }
 
