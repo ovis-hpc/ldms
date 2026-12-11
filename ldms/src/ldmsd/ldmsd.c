@@ -1148,7 +1148,8 @@ int ldmsd_sampler_start(const char *cfg_name, const char *interval, const char *
 		return ENOENT;
 
 	ldmsd_sampler_lock(samp);
-	if (samp->state == LDMSD_SAMP_STATE_RUNNING) {
+	if (samp->state == LDMSD_SAMP_STATE_RUNNING ||
+	    samp->state == LDMSD_SAMP_STATE_STOPPING) {
 		rc = EBUSY;
 		goto out;
 	} else if (samp->state != LDMSD_SAMP_STATE_CONFIGURED) {
@@ -1414,9 +1415,31 @@ int ldmsd_sampler_stop(const char *cfg_name)
 	if (samp->os) {
 		ovis_scheduler_event_del(samp->os, &samp->oev);
 		if (samp->use_xthread) {
+			ovis_scheduler_t os = samp->os;
+			pthread_t xthread = samp->xthread;
+			/*
+			 * The exclusive thread may be in plugin_sampler_cb(),
+			 * waiting for the sampler lock, so join it without the
+			 * lock. STOPPING keeps start, config, term, and oneshot
+			 * away meanwhile, and makes the callback skip sampling.
+			 * Detach the scheduler first so that thread_stats does
+			 * not read it.
+			 */
+			samp->state = LDMSD_SAMP_STATE_STOPPING;
+			samp->os = NULL;
+			bzero(&samp->xthread, sizeof(samp->xthread));
+			ldmsd_sampler_unlock(samp);
+
+			ovis_scheduler_term(os);
+			pthread_join(xthread, NULL);
+			ovis_scheduler_free(os);
+
+			ldmsd_sampler_lock(samp);
+			samp->state = LDMSD_SAMP_STATE_CONFIGURED;
+			ldmsd_sampler_unlock(samp);
 			/* The joined thread cannot be running a callback */
-			ldmsd_sampler_xthread_delete(samp);
 			ldmsd_sampler_put(samp, "start");
+			goto put;
 		} else {
 			sampler_start_put_deferred(samp, samp->os);
 			samp->os = NULL;
@@ -1430,6 +1453,7 @@ int ldmsd_sampler_stop(const char *cfg_name)
 #endif
 out:
 	ldmsd_sampler_unlock(samp);
+put:
 	ldmsd_sampler_find_put(samp);
 	return rc;
 }

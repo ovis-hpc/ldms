@@ -1117,6 +1117,11 @@ struct ldmsd_cfgobj_sampler {
 		LDMSD_SAMP_STATE_CONFIGURED,
 		LDMSD_SAMP_STATE_RUNNING,
 		LDMSD_SAMP_STATE_TERMINATING,
+		/*
+		 * "stop" is joining the exclusive thread without the sampler
+		 * lock; becomes CONFIGURED when done.
+		 */
+		LDMSD_SAMP_STATE_STOPPING,
 	} state;
 
 	/* Private context pointer, managed by plugin */
@@ -1153,6 +1158,8 @@ ldmsd_cfgobj_sampler_state_str(enum ldmsd_cfgobj_sampler_state state) {
 		return "RUNNING";
 	case LDMSD_SAMP_STATE_TERMINATING:
 		return "TERMINATING";
+	case LDMSD_SAMP_STATE_STOPPING:
+		return "STOPPING";
 	}
 	return "BAD STATE";
 }

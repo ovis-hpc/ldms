@@ -5878,7 +5878,8 @@ static int plugn_config_handler(ldmsd_req_ctxt_t reqc)
 
 	ldmsd_cfgobj_lock(cfg);
 	if (sampler) {
-		if (sampler->state == LDMSD_SAMP_STATE_RUNNING) {
+		if (sampler->state == LDMSD_SAMP_STATE_RUNNING ||
+		    sampler->state == LDMSD_SAMP_STATE_STOPPING) {
 			reqc->errcode = EBUSY;
 			reqc->line_off = snprintf(reqc->line_buf, reqc->line_len,
 						  "The plugin instance '%s' is running. " \

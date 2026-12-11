@@ -534,7 +534,8 @@ int ldmsd_term_plugin(char *cfg_name)
 			ldmsd_cfgobj_put(&sampler->cfg, "find");
 			return 0;
 		}
-		if (sampler->state == LDMSD_SAMP_STATE_RUNNING) {
+		if (sampler->state == LDMSD_SAMP_STATE_RUNNING ||
+		    sampler->state == LDMSD_SAMP_STATE_STOPPING) {
 			ovis_log(config_log, OVIS_LERROR,
 				 "The sampler '%s' is in use. Use stop "
 				 "name=%s before attempting to unload "
