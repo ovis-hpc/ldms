@@ -503,10 +503,58 @@ err:
 	return NULL;
 }
 
+/*
+ * A sampler collected by __xthrstat_samplers_get(), with a "thrstat"
+ * reference.
+ */
+struct __xthrstat_samp {
+	LIST_ENTRY(__xthrstat_samp) entry;
+	ldmsd_cfgobj_sampler_t samp;
+};
+LIST_HEAD(__xthrstat_samp_list, __xthrstat_samp);
+
+/*
+ * Collect the samplers, each with a "thrstat" reference, so that their
+ * xthread schedulers can be read with only the sampler lock held.
+ *
+ * samp->os and samp->use_xthread are protected by the sampler lock, and
+ * the sampler lock may not be taken under the SAMPLER tree lock: plugin
+ * config() and sample() run with the sampler locked and register sets,
+ * which takes the tree lock.
+ */
+static int __xthrstat_samplers_get(struct __xthrstat_samp_list *lh)
+{
+	ldmsd_cfgobj_sampler_t samp;
+	struct __xthrstat_samp *xs;
+
+	LIST_INIT(lh);
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_SAMPLER);
+	for (samp = ldmsd_sampler_first(); samp; samp = ldmsd_sampler_next(samp)) {
+		xs = calloc(1, sizeof(*xs));
+		if (!xs) {
+			ldmsd_sampler_put(samp, "iter");
+			ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
+			return ENOMEM;
+		}
+		xs->samp = ldmsd_sampler_get(samp, "thrstat");
+		LIST_INSERT_HEAD(lh, xs, entry);
+	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
+	return 0;
+}
+
+static void __xthrstat_samplers_put(struct __xthrstat_samp_list *lh)
+{
+	struct __xthrstat_samp *xs;
+	while ((xs = LIST_FIRST(lh))) {
+		LIST_REMOVE(xs, entry);
+		ldmsd_sampler_put(xs->samp, "thrstat");
+		free(xs);
+	}
+}
+
 struct ldmsd_worker_thrstat_result *ldmsd_xthrstat_get(uint64_t interval_s)
 {
-	/* TODO locks / race ... */
-	errno = ENOSYS;
 	struct ldmsd_worker_thrstat_result *ret;
 	ldmsd_cfgobj_sampler_t samp;
 	int count;
@@ -515,34 +563,43 @@ struct ldmsd_worker_thrstat_result *ldmsd_xthrstat_get(uint64_t interval_s)
 		struct ovis_scheduler_thrstats *stat;
 	} *se;
 	LIST_HEAD(, __thrstat_ent) lh = LIST_HEAD_INITIALIZER(lh);
+	struct __xthrstat_samp_list samps;
+	struct __xthrstat_samp *xs;
 	struct timespec now;
 
 	count = 0;
 	clock_gettime(CLOCK_REALTIME, &now);
 
-	ldmsd_cfg_lock(LDMSD_CFGOBJ_SAMPLER);
-	for (samp = ldmsd_sampler_first(); samp; samp = ldmsd_sampler_next(samp)) {
-		if (!samp->os || !samp->use_xthread)
+	if (__xthrstat_samplers_get(&samps))
+		goto err;
+	LIST_FOREACH(xs, &samps, entry) {
+		samp = xs->samp;
+		ldmsd_sampler_lock(samp);
+		if (!samp->os || !samp->use_xthread) {
+			ldmsd_sampler_unlock(samp);
 			continue;
+		}
 		se = calloc(1, sizeof(*se));
+		if (se)
+			se->stat = ovis_scheduler_thrstats_get(samp->os, &now, interval_s);
+		ldmsd_sampler_unlock(samp);
 		if (!se)
-			goto err0;
-		se->stat = ovis_scheduler_thrstats_get(samp->os, &now, interval_s);
+			goto err;
 		if (!se->stat) {
 			free(se);
-			goto err0;
+			goto err;
 		}
 		LIST_INSERT_HEAD(&lh, se, entry);
 		count++;
 	}
-	ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
+	__xthrstat_samplers_put(&samps);
 	if (!count) {
 		errno = ENOENT;
 		return NULL;
 	}
 	ret = malloc(sizeof(*ret) + sizeof(ret->entries[0])*count);
 	if (!ret)
-		goto err1;
+		goto err;
 	ret->count = 0;
 	while ((se = LIST_FIRST(&lh))) {
 		LIST_REMOVE(se, entry);
@@ -551,15 +608,14 @@ struct ldmsd_worker_thrstat_result *ldmsd_xthrstat_get(uint64_t interval_s)
 	}
 	assert(ret->count == count);
 	return ret;
- err0:
-	ldmsd_sampler_put(samp, "iter");
-	ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
- err1:
+ err:
+	__xthrstat_samplers_put(&samps);
 	while ((se = LIST_FIRST(&lh))) {
 		LIST_REMOVE(se, entry);
 		ovis_scheduler_thrstats_free(se->stat);
 		free(se);
 	}
+	errno = ENOMEM;
 	return NULL;
 }
 
@@ -574,14 +630,20 @@ void ldmsd_worker_thrstats_reset(struct timespec *now)
 
 void ldmsd_xthrstat_reset(struct timespec *now)
 {
+	struct __xthrstat_samp_list samps;
+	struct __xthrstat_samp *xs;
 	ldmsd_cfgobj_sampler_t samp;
-	ldmsd_cfg_lock(LDMSD_CFGOBJ_SAMPLER);
-	for (samp = ldmsd_sampler_first(); samp; samp = ldmsd_sampler_next(samp)) {
-		if (!samp->os || !samp->use_xthread)
-			continue;
-		ovis_scheduler_thrstats_reset(samp->os, now);
+
+	/* On ENOMEM, reset the samplers that were collected. */
+	(void)__xthrstat_samplers_get(&samps);
+	LIST_FOREACH(xs, &samps, entry) {
+		samp = xs->samp;
+		ldmsd_sampler_lock(samp);
+		if (samp->os && samp->use_xthread)
+			ovis_scheduler_thrstats_reset(samp->os, now);
+		ldmsd_sampler_unlock(samp);
 	}
-	ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
+	__xthrstat_samplers_put(&samps);
 }
 
 void kpublish(int map_fd, int set_no, int set_size, char *set_name)
