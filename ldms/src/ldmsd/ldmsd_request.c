@@ -2355,24 +2355,77 @@ send_reply:
 	return 0;
 }
 
+/*
+ * A prdcr_stream_status request, forwarded to each matching connected
+ * producer. The handler and each forwarded request hold a count in
+ * `pending`; whoever drops the last one sends the merged reply and frees
+ * the context.
+ */
 struct pstream_status_regex_ctxt {
-	json_doc_t stream_doc;
-	// json_entity_t stream_dict;
-	struct ldmsd_str_list prdcr_list;
-	pthread_mutex_t lock;
+	json_doc_t stream_doc;	/* root dict: stream -> producer -> stats */
+	pthread_mutex_t lock;	/* protects stream_doc and pending */
+	int pending;
+	int sent;		/* requests forwarded; used only by the handler */
 };
 
 struct prdcr_stream_status_ctxt {
-	struct ldmsd_str_ent *pname;
+	char *pname;
 	struct pstream_status_regex_ctxt *base;
 };
 
+static void __pstream_status_free(struct pstream_status_regex_ctxt *base)
+{
+	json_doc_free(base->stream_doc);
+	pthread_mutex_destroy(&base->lock);
+	free(base);
+}
+
+static void __pstream_status_reply(struct pstream_status_regex_ctxt *base,
+				   ldmsd_req_ctxt_t reqc)
+{
+	jbuf_t jb;
+	struct ldmsd_req_attr_s _a;
+	uint32_t discrim = 0;
+
+	jb = json_doc_dump(base->stream_doc);
+	if (!jb) {
+		reqc->errcode = ENOMEM;
+		ldmsd_send_req_response(reqc, "Memory allocation failure.");
+		return;
+	}
+	_a.discrim = 1;
+	_a.attr_id = LDMSD_ATTR_JSON;
+	_a.attr_len = jb->cursor + 1;
+	ldmsd_hton_req_attr(&_a);
+	ldmsd_append_reply(reqc, (char*)&_a, sizeof(_a), LDMSD_REQ_SOM_F);
+	ldmsd_append_reply(reqc, jb->buf, jb->cursor+1, 0);
+	ldmsd_append_reply(reqc, (char*)&(discrim),
+				sizeof(discrim), LDMSD_REQ_EOM_F);
+	jbuf_free(jb);
+}
+
+/* Drop a pending count; the last one replies to \p reqc and frees \p base. */
+static void __pstream_status_put(struct pstream_status_regex_ctxt *base,
+				 ldmsd_req_ctxt_t reqc)
+{
+	int last;
+	pthread_mutex_lock(&base->lock);
+	last = (0 == --base->pending);
+	pthread_mutex_unlock(&base->lock);
+	if (!last)
+		return;
+	__pstream_status_reply(base, reqc);
+	__pstream_status_free(base);
+}
+
+/* Merge one producer's stream_status response into base->stream_doc. */
 static int __process_stream_status(struct prdcr_stream_status_ctxt *ctxt, char *data, size_t data_len)
 {
 	int rc = 0;
 	json_doc_t doc;
-	json_entity_t d, a, s, ss, p;
+	json_entity_t d, a, s, ss, p, root;
 	char *stream_name;
+	struct pstream_status_regex_ctxt *base = ctxt->base;
 
 	rc = json_parse_buffer(data, data_len, &doc);
 	if (rc) {
@@ -2381,32 +2434,52 @@ static int __process_stream_status(struct prdcr_stream_status_ctxt *ctxt, char *
 	}
 
 	d = json_doc_root(doc);
+	if (!d || json_entity_type(d) != JSON_DICT_VALUE) {
+		rc = EINVAL;
+		goto free_json;
+	}
+	/*
+	 * Everything added to the reply must be allocated in stream_doc,
+	 * not in the response doc, which is freed below. A json_doc is not
+	 * thread-safe, and responses arrive on different threads, so hold
+	 * the lock for the whole merge.
+	 */
+	pthread_mutex_lock(&base->lock);
+	root = json_doc_root(base->stream_doc);
 	for (a = json_attr_first(d); a; a = json_attr_next(a)) {
 		stream_name = (char *)json_attr_name(a);
 		s = json_attr_value(a);
-		pthread_mutex_lock(&ctxt->base->lock);
-		ss = json_value_find(json_doc_root(ctxt->base->stream_doc), stream_name);
+		if (json_entity_type(s) != JSON_DICT_VALUE)
+			continue;
+		ss = json_value_find(root, stream_name);
 		if (!ss) {
-			ss = json_dict_new(doc);
-			json_attr_add(json_doc_root(ctxt->base->stream_doc),
-				      stream_name, ss);
+			ss = json_dict_new(base->stream_doc);
+			if (!ss) {
+				rc = ENOMEM;
+				break;
+			}
+			rc = json_attr_add(root, stream_name, ss);
+			if (rc)
+				break;
 		}
-		pthread_mutex_unlock(&ctxt->base->lock);
-		if (json_value_find(ss, ctxt->pname->str)) {
+		if (json_value_find(ss, ctxt->pname)) {
 			ovis_log(config_log, OVIS_LINFO,
 				 "Duplication prdcr_stream_status responses from " \
 				 "producer '%s'. Only the first response was processed.\n",
-				 ctxt->pname->str);
+				 ctxt->pname);
 			continue;
 		}
 		json_attr_rem(s, "publishers"); /* We need to know only the overall statistic on sampler. */
-		p = json_entity_copy(doc, s);
+		p = json_entity_copy(base->stream_doc, s);
 		if (!p) {
 			rc = ENOMEM;
-			goto free_json;
+			break;
 		}
-		json_attr_add(ss, ctxt->pname->str, p);
+		rc = json_attr_add(ss, ctxt->pname, p);
+		if (rc)
+			break;
 	}
+	pthread_mutex_unlock(&base->lock);
 free_json:
 	json_doc_free(doc);
 	return rc;
@@ -2420,53 +2493,27 @@ static int __on_stream_status_resp(ldmsd_req_cmd_t rcmd)
 
 	ldmsd_req_hdr_t resp = (ldmsd_req_hdr_t)(rcmd->reqc->req_buf);
 	ldmsd_req_attr_t attr = ldmsd_first_attr(resp);
-	if (attr->attr_id != LDMSD_ATTR_JSON) {
+	if (!attr->discrim || attr->attr_id != LDMSD_ATTR_JSON) {
+		/* e.g. the producer has the stream service disabled */
 		ovis_log(config_log, OVIS_LINFO, "Invalid stream_status response from producer '%s': " \
 				      "attribute field must be JSON. Failed to parse.\n",
-				                                      ctxt->pname->str);
-		goto remove_ctxt;
+				                                      ctxt->pname);
+	} else {
+		rc = __process_stream_status(ctxt, (char*)attr->attr_value, attr->attr_len);
 	}
-	rc = __process_stream_status(ctxt, (char*)attr->attr_value, attr->attr_len);
-remove_ctxt:
-	pthread_mutex_lock(&base->lock);
-	TAILQ_REMOVE(&base->prdcr_list, ctxt->pname, entry);
-	free(ctxt->pname->str);
 	free(ctxt->pname);
 	free(ctxt);
-
-	if (!TAILQ_EMPTY(&base->prdcr_list)) {
-		pthread_mutex_unlock(&base->lock);
-		goto out;
-	}
-	pthread_mutex_unlock(&base->lock);
-
-	/*
-	 * We have received all responses.
-	 * Send the response back to the client
-	 */
-	jbuf_t jb;
-	struct ldmsd_req_attr_s _a;
-	jb = json_doc_dump(base->stream_doc);
-
-	_a.discrim = 1;
-	_a.attr_id = LDMSD_ATTR_JSON;
-	_a.attr_len = jb->cursor + 1;
-	ldmsd_hton_req_attr(&_a);
-	ldmsd_append_reply(rcmd->org_reqc, (char*)&_a, sizeof(_a), LDMSD_REQ_SOM_F);
-	ldmsd_append_reply(rcmd->org_reqc, jb->buf, jb->cursor+1, 0);
-	uint32_t discrim = 0;
-	ldmsd_append_reply(rcmd->org_reqc, (char*)&(discrim),
-				sizeof(discrim), LDMSD_REQ_EOM_F);
-	json_doc_free(base->stream_doc);
-	pthread_mutex_destroy(&base->lock);
-	free(base);
-out:
+	/* rcmd holds a reference on the original request until we return. */
+	__pstream_status_put(base, rcmd->org_reqc);
 	return rc;
 }
 
+/*
+ * Forward the request to \p prdcr. Returns 0 if it was sent, in which case
+ * the response callback drops the pending count taken here.
+ */
 static int __prdcr_stream_status(ldmsd_prdcr_t prdcr, ldmsd_req_ctxt_t oreqc,
-				struct pstream_status_regex_ctxt *base,
-				struct ldmsd_str_ent *pname)
+				struct pstream_status_regex_ctxt *base)
 {
 	int rc;
 	ldmsd_req_cmd_t rcmd = NULL;
@@ -2475,32 +2522,45 @@ static int __prdcr_stream_status(ldmsd_prdcr_t prdcr, ldmsd_req_ctxt_t oreqc,
 	ctxt = malloc(sizeof(*ctxt));
 	if (!ctxt)
 		return ENOMEM;
-	ctxt->pname = pname;
+	ctxt->pname = strdup(prdcr->obj.name);
+	if (!ctxt->pname) {
+		free(ctxt);
+		return ENOMEM;
+	}
 	ctxt->base = base;
 
 	ldmsd_prdcr_lock(prdcr);
-	if (prdcr->conn_state == LDMSD_PRDCR_STATE_CONNECTED) {
-		/* issue stream subscribe request right away if connected */
-		rcmd = ldmsd_req_cmd_new(prdcr->xprt, LDMSD_STREAM_STATUS_REQ,
-					 oreqc, __on_stream_status_resp, ctxt);
-		rc = errno;
-		if (!rcmd)
-			goto rcmd_err;
-
-		rc = ldmsd_req_cmd_attr_term(rcmd);
-		if (rc)
-			goto rcmd_err;
-	} else {
-		free(ctxt);
+	if (prdcr->conn_state != LDMSD_PRDCR_STATE_CONNECTED) {
+		rc = ENOTCONN;
+		goto err;
 	}
+	/* Count the request before it can complete. */
+	pthread_mutex_lock(&base->lock);
+	base->pending++;
+	pthread_mutex_unlock(&base->lock);
+	rcmd = ldmsd_req_cmd_new(prdcr->xprt, LDMSD_STREAM_STATUS_REQ,
+				 oreqc, __on_stream_status_resp, ctxt);
+	if (!rcmd) {
+		rc = errno ? errno : ENOMEM;
+		goto err_pending;
+	}
+	rc = ldmsd_req_cmd_attr_term(rcmd);
+	if (rc)
+		goto err_pending;
 	ldmsd_prdcr_unlock(prdcr);
 	return 0;
 
- rcmd_err:
+ err_pending:
+	/* The handler still holds its count, so this is not the last. */
+	pthread_mutex_lock(&base->lock);
+	base->pending--;
+	pthread_mutex_unlock(&base->lock);
+ err:
 	ldmsd_prdcr_unlock(prdcr);
-	free(ctxt);
 	if (rcmd)
 		ldmsd_req_cmd_free(rcmd);
+	free(ctxt->pname);
+	free(ctxt);
 	return rc;
 }
 
@@ -2508,116 +2568,71 @@ int prdcr_stream_status_handler(ldmsd_req_ctxt_t reqc)
 {
 	int rc;
 	char *prdcr_regex;
-	size_t cnt = 0;
-	struct ldmsd_sec_ctxt sctxt;
 	regex_t regex;
 	ldmsd_prdcr_t prdcr;
-	struct pstream_status_regex_ctxt *ctxt;
-	struct ldmsd_str_ent *pname, *nxt_pname;
+	struct pstream_status_regex_ctxt *ctxt = NULL;
 
 	prdcr_regex = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_REGEX);
 	if (!prdcr_regex) {
 		rc = EINVAL;
-		ctxt = NULL;
-		cnt = snprintf(reqc->line_buf, reqc->line_len,
-				"The attribute 'regex' is required by prdcr_stop_regex.");
+		snprintf(reqc->line_buf, reqc->line_len,
+				"The attribute 'regex' is required by prdcr_stream_status.");
 		goto send_resp_code;
 	}
-	ldmsd_req_ctxt_sec_get(reqc, &sctxt);
 
 	ctxt = calloc(1, sizeof(*ctxt));
 	if (!ctxt) {
 		free(prdcr_regex);
 		return ENOMEM;
 	}
-	TAILQ_INIT(&ctxt->prdcr_list);
-
+	pthread_mutex_init(&ctxt->lock, NULL);
+	ctxt->pending = 1; /* ours */
 	ctxt->stream_doc = json_doc_new();
-	if (!ctxt->stream_doc) {
+	/* The first entity allocated in a doc becomes its root. */
+	if (!ctxt->stream_doc || !json_dict_new(ctxt->stream_doc)) {
 		rc = ENOMEM;
+		snprintf(reqc->line_buf, reqc->line_len, "Memory allocation failure.");
 		goto send_resp_code;
 	}
-	pthread_mutex_init(&ctxt->lock, NULL);
 
 	rc = ldmsd_compile_regex(&regex, prdcr_regex, reqc->line_buf, reqc->line_len);
 	if (rc)
 		goto send_resp_code;
 
+	/* Forward the request to the matching connected producers. */
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_PRDCR);
-	/* Count the producers matched the regex */
 	for (prdcr = ldmsd_prdcr_first(); prdcr; prdcr = ldmsd_prdcr_next(prdcr)) {
-		rc = regexec(&regex, prdcr->obj.name, 0, NULL, 0);
-		if (rc)
+		if (regexec(&regex, prdcr->obj.name, 0, NULL, 0))
 			continue;
-		if (prdcr->conn_state != LDMSD_PRDCR_STATE_CONNECTED)
-			continue;
-		pname = malloc(sizeof(*pname));
-		if (!pname) {
-			rc = ENOMEM;
-			goto err_unlock;
-		}
-		pname->str = strdup(prdcr->obj.name);
-		if (!pname->str) {
-			free(pname);
-			rc = ENOMEM;
-			goto err_unlock;
-		}
-		TAILQ_INSERT_TAIL(&ctxt->prdcr_list, pname, entry);
+		rc = __prdcr_stream_status(prdcr, reqc, ctxt);
+		if (!rc)
+			ctxt->sent++;
+		else if (rc != ENOTCONN)
+			ovis_log(config_log, OVIS_LERROR,
+				 "prdcr_stream_status: error %d forwarding "
+				 "the request to producer '%s'\n",
+				 rc, prdcr->obj.name);
 	}
-
-	/* Forward the request to the connected producers */
-	pname = TAILQ_FIRST(&ctxt->prdcr_list);
-	prdcr = ldmsd_prdcr_first();
-	while (pname && prdcr) {
-		if (0 != strcmp(pname->str, prdcr->obj.name))
-			goto next_prdcr;
-
-		nxt_pname = TAILQ_NEXT(pname, entry);
-		rc = __prdcr_stream_status(prdcr, reqc, ctxt, pname);
-		if (rc) {
-			/* Failed to forward the request.
-			 * Remove the producer name from the list
-			 */
-			pthread_mutex_lock(&ctxt->lock);
-			TAILQ_REMOVE(&ctxt->prdcr_list, pname, entry);
-			pthread_mutex_unlock(&ctxt->lock);
-			free(pname->str);
-			free(pname);
-		}
-		pname = nxt_pname;
-
-next_prdcr:
-		prdcr = ldmsd_prdcr_next(prdcr);
-	}
-	/* The loop ends early once every name has been handled. */
-	ldmsd_prdcr_put(prdcr, "iter");
-
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
 	regfree(&regex);
-	/* Don't reply now. LDMSD will reply when receiving the response from the producers. */
-	if (TAILQ_EMPTY(&ctxt->prdcr_list)) {
+	free(prdcr_regex);
+
+	if (!ctxt->sent) {
+		/* Nothing is outstanding, so our count is the only one. */
+		__pstream_status_free(ctxt);
 		snprintf(reqc->line_buf, reqc->line_len, "No matched producers");
 		reqc->errcode = ENOENT;
-		rc = 0;
-		goto free_ctxt;
+		ldmsd_send_req_response(reqc, reqc->line_buf);
+		return 0;
 	}
-	free(prdcr_regex);
+	/* Reply now if every response has already arrived; otherwise the last one replies. */
+	__pstream_status_put(ctxt, reqc);
 	return 0;
 
-err_unlock:
-	ldmsd_prdcr_put(prdcr, "iter");
-	ldmsd_cfg_unlock(LDMSD_CFGOBJ_PRDCR);
-	regfree(&regex);
-	while ((pname = TAILQ_FIRST(&ctxt->prdcr_list))) {
-		TAILQ_REMOVE(&ctxt->prdcr_list, pname, entry);
-		free(pname->str);
-		free(pname);
-	}
-	snprintf(reqc->line_buf, reqc->line_len, "Memory allocation failure.");
 send_resp_code:
 	reqc->errcode = rc;
-free_ctxt:
-	free(ctxt);
+	if (ctxt)
+		__pstream_status_free(ctxt);
 	ldmsd_send_req_response(reqc, reqc->line_buf);
 	free(prdcr_regex);
 	return rc;
