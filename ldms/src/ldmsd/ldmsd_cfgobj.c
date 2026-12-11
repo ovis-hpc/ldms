@@ -191,11 +191,16 @@ int ldmsd_cfgobj_rm(ldmsd_cfgobj_t obj)
 	ldmsd_cfgobj_unlock(obj);
 	if (deleted)
 		return ENOENT;
+	__ldmsd_cfgobj_tree_remove(obj);
+	return 0;
+}
+
+void __ldmsd_cfgobj_tree_remove(ldmsd_cfgobj_t obj)
+{
 	pthread_mutex_lock(cfgobj_locks[obj->type]);
 	rbt_del(cfgobj_trees[obj->type], &obj->rbn);
 	pthread_mutex_unlock(cfgobj_locks[obj->type]);
 	ldmsd_cfgobj_put(obj, "cfgobj_tree"); /* from `add` */
-	return 0;
 }
 
 int ldmsd_cfgobj_unpublish(ldmsd_cfgobj_t obj)

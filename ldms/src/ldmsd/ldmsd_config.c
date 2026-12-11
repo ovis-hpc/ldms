@@ -603,8 +603,21 @@ int ldmsd_term_plugin(char *cfg_name)
 			ldmsd_store_find_put(store);
 			return EBUSY;
 		}
+		if (ldmsd_cfgobj_is_deleted(&store->cfg)) {
+			/* A concurrent term got here first. */
+			ldmsd_cfgobj_unlock(&store->cfg);
+			ldmsd_store_find_put(store);
+			return ENOENT;
+		}
+		/*
+		 * Mark it deleted in the same critical section as the
+		 * strgp_list check: strgp_add_handler() checks the flag under
+		 * this lock before linking a strgp, so no strgp can be linked
+		 * once the check has passed.
+		 */
+		store->cfg.deleted = 1;
 		ldmsd_cfgobj_unlock(&store->cfg);
-		ldmsd_cfgobj_rm(&store->cfg);
+		__ldmsd_cfgobj_tree_remove(&store->cfg);
 
 		ldmsd_store_put(store, "load");
 		ldmsd_store_put(store, "init");
