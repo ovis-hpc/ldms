@@ -646,6 +646,13 @@ static void strgp_close(ldmsd_strgp_t strgp)
 	}
 	strgp->store_handle = NULL;
 	strgp->next_store_handle = NULL;
+	/*
+	 * strgp_open() builds a new metric array on the next open. Free it
+	 * here, under store_lock: storage workers pass it to store().
+	 */
+	free(strgp->metric_arry);
+	strgp->metric_arry = NULL;
+	strgp->metric_count = 0;
 	pthread_rwlock_unlock(&strgp->store_lock);
 }
 
