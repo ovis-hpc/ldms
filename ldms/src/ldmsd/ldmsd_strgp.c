@@ -315,6 +315,8 @@ ldmsd_strgp_new_with_auth(const char *name, uid_t uid, gid_t gid, int perm)
 	LIST_INIT(&strgp->prdcr_list);
 	TAILQ_INIT(&strgp->metric_list);
 	ldmsd_task_init(&strgp->task);
+	/* See ldmsd_prdcr_new_with_auth(). */
+	ldmsd_strgp_get(strgp, "create");
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&strgp->obj.ref, strgp->obj.name, stderr);
 #endif

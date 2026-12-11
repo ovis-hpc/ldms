@@ -1390,6 +1390,13 @@ void ldmsd_store_unlock(ldmsd_cfgobj_store_t store);
 /** Producer configuration object management */
 int ldmsd_prdcr_str2type(const char *type);
 const char *ldmsd_prdcr_type2str(enum ldmsd_prdcr_type type);
+/*
+ * The producer, updater, and strgp constructors return the new object
+ * with a "create" reference that the caller must put with
+ * ldmsd_{prdcr,updtr,strgp}_put(obj, "create"). The object is already
+ * in its tree, so without this reference, a concurrent delete could free
+ * it before the caller is done with it.
+ */
 ldmsd_prdcr_t
 ldmsd_prdcr_new(const char *name, const char *xprt_name,
 		const char *host_name, const unsigned short port_no,

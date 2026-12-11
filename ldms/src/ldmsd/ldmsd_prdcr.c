@@ -1086,6 +1086,12 @@ ldmsd_prdcr_new_with_auth(const char *name, const char *xprt_name,
 
 	ldmsd_task_init(&prdcr->task);
 	ldmsd_cfgobj_put(&auth_dom->obj, "find");
+	/*
+	 * The producer is published in the tree, so once it is unlocked,
+	 * a concurrent delete may put the "init" reference. Give the
+	 * caller its own reference.
+	 */
+	ldmsd_prdcr_get(prdcr, "create");
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&prdcr->obj.ref, prdcr->obj.name, stderr);
 #endif

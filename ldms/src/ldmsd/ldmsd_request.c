@@ -1755,6 +1755,10 @@ static int example_handler(ldmsd_req_ctxt_t reqc)
 	return rc;
 }
 
+/*
+ * Create a producer from the request attributes. On success, the returned
+ * producer holds a "create" reference that the caller must put.
+ */
 ldmsd_prdcr_t __prdcr_add_handler(ldmsd_req_ctxt_t reqc, char *verb, char *obj_name)
 {
 	ldmsd_prdcr_t prdcr = NULL;
@@ -1974,6 +1978,7 @@ static int prdcr_add_handler(ldmsd_req_ctxt_t reqc)
 			prdcr->conn_intrvl_us, prdcr->conn_auth_dom_name,
 			(int)prdcr->obj.uid, (int)prdcr->obj.gid,
 			(unsigned)prdcr->obj.perm);
+		ldmsd_prdcr_put(prdcr, "create");
 	}
 
 	ldmsd_send_req_response(reqc, reqc->line_buf);
@@ -3128,6 +3133,8 @@ send_reply:
 	 */
 	if (reqc->errcode && strgp)
 		ldmsd_strgp_del(name, &sec_ctxt);
+	if (strgp)
+		ldmsd_strgp_put(strgp, "create");
 	if (store)
 		ldmsd_store_find_put(store);
 	ldmsd_send_req_response(reqc, reqc->line_buf);
@@ -3922,6 +3929,7 @@ static int updtr_add_handler(ldmsd_req_ctxt_t reqc)
 			auto_interval ? auto_interval : "",
 			push ? " push=" : "", push ? push : "",
 			perm_s ? " perm" : "", perm_s ? perm_s : "");
+		ldmsd_updtr_put(updtr, "create");
 	}
 
 send_reply:
@@ -11444,6 +11452,10 @@ enum ldmsd_prdcr_type __prdcr_listen_prdcr_type(ldmsd_prdcr_listen_t pl)
 	return LDMSD_PRDCR_TYPE_ADVERTISED_PASSIVE;
 }
 
+/*
+ * On success, the returned producer holds a "create" reference that the
+ * caller must put.
+ */
 ldmsd_prdcr_t __advertised_prdcr_new(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t pl,
 				     const char *prdcr_name)
 {
@@ -11581,6 +11593,7 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 	char prdcr_name[NI_MAXHOST + NI_MAXSERV + 1];
 	ldmsd_prdcr_t prdcr = NULL;
 	ldmsd_prdcr_t prdcr_found = NULL; /* holds the "find" reference */
+	ldmsd_prdcr_t prdcr_created = NULL; /* holds the "create" reference */
 	ldmsd_prdcr_ref_t pl_pref, updtr_pref;
 	struct rbn *rbn;
 	struct ldmsd_sec_ctxt sctxt;
@@ -11684,7 +11697,7 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 		}
 		ldmsd_prdcr_unlock(prdcr);
 	} else {
-		prdcr = __advertised_prdcr_new(reqc, pl, prdcr_name);
+		prdcr = prdcr_created = __advertised_prdcr_new(reqc, pl, prdcr_name);
 		if (!prdcr) {
 			rc = errno;
 			goto out;
@@ -11780,6 +11793,8 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 out:
 	if (prdcr_found)
 		ldmsd_prdcr_put(prdcr_found, "find");
+	if (prdcr_created)
+		ldmsd_prdcr_put(prdcr_created, "create");
 	free(adv_hostname);
 	free(adv_port);
 	ldms_xprt_put(x, "process_advertisement");
@@ -11921,6 +11936,7 @@ static int advertiser_add_handler(ldmsd_req_ctxt_t reqc)
 			prdcr->port_no, prdcr->conn_auth_dom_name,
 			(int)prdcr->obj.uid, (int)prdcr->obj.gid,
 			(unsigned)prdcr->obj.perm);
+		ldmsd_prdcr_put(prdcr, "create");
 	}
 
 	ldmsd_send_req_response(reqc, reqc->line_buf);
@@ -11931,6 +11947,7 @@ static int advertiser_start_handler(ldmsd_req_ctxt_t reqc)
 {
 	int rc = 0;
 	ldmsd_prdcr_t prdcr;
+	char *ref_name = "find";
 	char *name = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_NAME);
 
 	if (!name) {
@@ -11949,8 +11966,7 @@ static int advertiser_start_handler(ldmsd_req_ctxt_t reqc)
 			 */
 			goto send_reply;
 		}
-		/* Hold a "find" reference on the new producer, too. */
-		ldmsd_prdcr_get(prdcr, "find");
+		ref_name = "create";
 	}
 
 	rc = __prdcr_start_handler(reqc, "advertiser_start", "advertiser");
@@ -11965,7 +11981,7 @@ static int advertiser_start_handler(ldmsd_req_ctxt_t reqc)
 				(unsigned)prdcr->obj.perm);
 		}
 	}
-	ldmsd_prdcr_put(prdcr, "find");
+	ldmsd_prdcr_put(prdcr, ref_name);
 
 send_reply:
 	ldmsd_send_req_response(reqc, reqc->line_buf);
