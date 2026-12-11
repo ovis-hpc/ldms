@@ -63,6 +63,8 @@
 /* Defined in ldmsd.c */
 extern ovis_log_t updtr_log;
 
+void prdcr_ref_free(ldmsd_prdcr_ref_t ref);
+
 void ldmsd_updtr___del(ldmsd_cfgobj_t obj)
 {
 	ldmsd_updtr_t updtr = (ldmsd_updtr_t)obj;
@@ -81,8 +83,7 @@ void ldmsd_updtr___del(ldmsd_cfgobj_t obj)
 		rbn = rbt_min(&updtr->prdcr_tree);
 		rbt_del(&updtr->prdcr_tree, rbn);
 		prdcr_ref = container_of(rbn, struct ldmsd_prdcr_ref, rbn);
-		ldmsd_prdcr_put(prdcr_ref->prdcr, "updtr_prdcr_ref");
-		free(prdcr_ref);
+		prdcr_ref_free(prdcr_ref);
 	}
 	ldmsd_cfgobj___del(obj);
 }
@@ -1460,14 +1461,38 @@ out_1:
 	return rc;
 }
 
+/*
+ * Create a list entry that makes \p prdcr a user of the list's owner (an
+ * updater or a producer listener). The caller must hold a reference on
+ * \p prdcr and must not hold its lock.
+ *
+ * Returns NULL with errno ENOENT if \p prdcr has been deleted, or
+ * ENOMEM.
+ */
 ldmsd_prdcr_ref_t prdcr_ref_new(ldmsd_prdcr_t prdcr)
 {
+	int rc;
 	ldmsd_prdcr_ref_t ref = calloc(1, sizeof *ref);
-	if (ref) {
-		ref->prdcr = ldmsd_prdcr_get(prdcr, "updtr_prdcr_ref");
-		rbn_init(&ref->rbn, prdcr->obj.name);
+	if (!ref) {
+		errno = ENOMEM;
+		return NULL;
 	}
+	rc = ldmsd_cfgobj_user_get(&prdcr->obj, "updtr_prdcr_ref");
+	if (rc) {
+		free(ref);
+		errno = rc;
+		return NULL;
+	}
+	ref->prdcr = prdcr;
+	rbn_init(&ref->rbn, prdcr->obj.name);
 	return ref;
+}
+
+/* Free a prdcr_ref_new() entry that is not in any tree. */
+void prdcr_ref_free(ldmsd_prdcr_ref_t ref)
+{
+	ldmsd_cfgobj_user_put(&ref->prdcr->obj, "updtr_prdcr_ref");
+	free(ref);
 }
 
 ldmsd_prdcr_ref_t prdcr_ref_find(ldmsd_updtr_t updtr, const char *name)
@@ -1506,6 +1531,7 @@ int __ldmsd_updtr_prdcr_add(ldmsd_updtr_t updtr, ldmsd_prdcr_t prdcr)
 		rc = EEXIST;
 		goto out;
 	}
+	/* Fails with ENOENT if the producer has been deleted. */
 	ref = prdcr_ref_new(prdcr);
 	if (!ref) {
 		rc = errno;
@@ -1576,6 +1602,8 @@ int ldmsd_updtr_prdcr_add(const char *updtr_name, const char *prdcr_regex,
 			continue;
 		ref = prdcr_ref_new(prdcr);
 		if (!ref) {
+			if (errno == ENOENT)
+				continue; /* being deleted */
 			rc = ENOMEM;
 			sprintf(rep_buf, "Memory allocation failure.\n");
 			ldmsd_prdcr_put(prdcr, "iter");
@@ -1622,8 +1650,7 @@ int ldmsd_updtr_prdcr_del(const char *updtr_name, const char *prdcr_regex,
 	for (ref = prdcr_ref_find_regex(updtr, &regex);
 	     ref; ref = prdcr_ref_find_regex(updtr, &regex)) {
 		rbt_del(&updtr->prdcr_tree, &ref->rbn);
-		ldmsd_prdcr_put(ref->prdcr, "updtr_prdcr_ref");
-		free(ref);
+		prdcr_ref_free(ref);
 	}
 out_1:
 	regfree(&regex);

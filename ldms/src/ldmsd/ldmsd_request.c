@@ -10832,6 +10832,9 @@ static int __cidr2addr6(const char *cdir_str, struct ldms_addr *addr, int *prefi
 /* Aggregator */
 /* The implementation is in ldmsd_prdcr.c */
 extern int prdcr_ref_cmp(void *a, const void *b);
+/* The implementations are in ldmsd_updtr.c */
+extern ldmsd_prdcr_ref_t prdcr_ref_new(ldmsd_prdcr_t prdcr);
+extern void prdcr_ref_free(ldmsd_prdcr_ref_t ref);
 
 static void prdcr_listen___del(ldmsd_cfgobj_t obj)
 {
@@ -10843,8 +10846,7 @@ static void prdcr_listen___del(ldmsd_cfgobj_t obj)
 	while ((rbn = rbt_min(&pl->prdcr_tree))) {
 		rbt_del(&pl->prdcr_tree, rbn);
 		pref = container_of(rbn, struct ldmsd_prdcr_ref, rbn);
-		ldmsd_prdcr_put(pref->prdcr, "updtr_prdcr_ref");
-		free(pref);
+		prdcr_ref_free(pref);
 	}
 	if (pl->cidr_str)
 		free((char*)pl->cidr_str);
@@ -11580,8 +11582,7 @@ err:
 
 /* The implementation is in ldmsd_updtr.c */
 extern int __ldmsd_updtr_prdcr_add(ldmsd_updtr_t updtr, ldmsd_prdcr_t prdcr);
-/* The implementations are in ldmsd_prdcr.c */
-extern ldmsd_prdcr_ref_t prdcr_ref_new(ldmsd_prdcr_t prdcr);
+/* The implementation is in ldmsd_prdcr.c */
 extern void prdcr_connect_cb(ldms_t x, ldms_xprt_event_t e, void *cb_arg);
 static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t pl, struct ldms_addr *rem_addr)
 {
@@ -11714,11 +11715,15 @@ static int __process_advertisement(ldmsd_req_ctxt_t reqc, ldmsd_prdcr_listen_t p
 			/* Handle the case when assert() is disabled at compile time. */
 			rbt_del(&pl->prdcr_tree, rbn);
 			pl_pref = (ldmsd_prdcr_ref_t)container_of(rbn, struct ldmsd_prdcr_ref, rbn);
-			ldmsd_prdcr_put(pl_pref->prdcr, "updtr_prdcr_ref");
-			free(pl_pref);
+			prdcr_ref_free(pl_pref);
 		}
 		pl_pref = prdcr_ref_new(prdcr);
 		if (!pl_pref) {
+			if (errno == ENOENT) {
+				/* A concurrent prdcr_del removed it already. */
+				rc = ENOENT;
+				goto out;
+			}
 			/* Completely remove producer as it was just created. */
 			ldmsd_cfgobj_del(&prdcr->obj);
 			goto enomem;
