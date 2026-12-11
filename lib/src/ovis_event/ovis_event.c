@@ -827,11 +827,12 @@ ovis_scheduler_thrstats_get(ovis_scheduler_t sch, struct timespec *now, uint64_t
 
 	pthread_mutex_lock(&sch->mutex);
 	res = ovis_thrstats_result_get(&sch->stats, interval_s, &sch_res->stats);
+	/* evcount is protected by sch->mutex, like the stats. */
+	sch_res->ev_cnt = sch->evcount;
 	pthread_mutex_unlock(&sch->mutex);
 	if (!res) {
 		goto err;
 	}
-	sch_res->ev_cnt = sch->evcount;
 	return sch_res;
 err:
 	ovis_scheduler_thrstats_free(sch_res);

@@ -419,6 +419,7 @@ int find_least_busy_thread()
 	struct ovis_scheduler_thrstats *stat;
 	double best = 100;
 	double active_pc;
+	int cnt;
 
 	clock_gettime(CLOCK_REALTIME, &now);
 
@@ -437,10 +438,16 @@ int find_least_busy_thread()
 		} else {
 			active_pc = 1.0 * stat->stats.active_tot / stat->stats.dur_tot;
 		}
-		if (active_pc < best || (active_pc == best && ev_count[i] < count)) {
+		/*
+		 * get_ovis_scheduler() and release_ovis_scheduler() update
+		 * ev_count[] atomically without a lock; read it atomically too.
+		 * The choice is a heuristic, so a stale value is fine.
+		 */
+		cnt = __atomic_load_n(&ev_count[i], __ATOMIC_RELAXED);
+		if (active_pc < best || (active_pc == best && cnt < count)) {
 			idx = i;
 			best = active_pc;
-			count = ev_count[i];
+			count = cnt;
 		}
 		ovis_scheduler_thrstats_free(stat);
 	}

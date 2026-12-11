@@ -2006,6 +2006,11 @@ static int prdcr_add_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_prdcr_t prdcr;
 	prdcr = __prdcr_add_handler(reqc, "prdcr_add", "producer");
 	if (prdcr) {
+		/*
+		 * The producer is published, so a concurrent start may change
+		 * obj.perm (LDMSD_PERM_DSTART); read it under the lock.
+		 */
+		ldmsd_prdcr_lock(prdcr);
 		__dlog(DLOG_CFGOK, "prdcr_add name=%s xprt=%s host=%s port=%u type=%s "
 			"reconnect=%ld auth=%s uid=%d gid=%d perm=%o\n",
 			prdcr->obj.name, prdcr->xprt_name, prdcr->host_name,
@@ -2013,6 +2018,7 @@ static int prdcr_add_handler(ldmsd_req_ctxt_t reqc)
 			prdcr->conn_intrvl_us, prdcr->conn_auth_dom_name,
 			(int)prdcr->obj.uid, (int)prdcr->obj.gid,
 			(unsigned)prdcr->obj.perm);
+		ldmsd_prdcr_unlock(prdcr);
 		ldmsd_prdcr_put(prdcr, "create");
 	}
 
@@ -12169,12 +12175,15 @@ static int advertiser_add_handler(ldmsd_req_ctxt_t reqc)
 	ldmsd_prdcr_t prdcr;
 	prdcr = __prdcr_add_handler(reqc, "advertiser_add", "advertiser");
 	if (prdcr) {
+		/* See prdcr_add_handler(). */
+		ldmsd_prdcr_lock(prdcr);
 		__dlog(DLOG_CFGOK, "advertiser_add name=%s xprt=%s host=%s port=%u "
 			"auth=%s uid=%d gid=%d perm=%o\n",
 			prdcr->obj.name, prdcr->xprt_name, prdcr->host_name,
 			prdcr->port_no, prdcr->conn_auth_dom_name,
 			(int)prdcr->obj.uid, (int)prdcr->obj.gid,
 			(unsigned)prdcr->obj.perm);
+		ldmsd_prdcr_unlock(prdcr);
 		ldmsd_prdcr_put(prdcr, "create");
 	}
 
@@ -12211,6 +12220,8 @@ static int advertiser_start_handler(ldmsd_req_ctxt_t reqc)
 	rc = __prdcr_start_handler(reqc, "advertiser_start", "advertiser");
 	if (CONFIG_PLAYBACK_ENABLED(DLOG_CFGOK)) {
 		if (!rc && !reqc->errcode) {
+			/* See prdcr_add_handler(). */
+			ldmsd_prdcr_lock(prdcr);
 			__dlog(DLOG_CFGOK, "advertiser_start "
 				"name=%s xprt=%s host=%s port=%u "
 				"reconnect=%ld auth=%s uid=%d gid=%d perm=%o\n",
@@ -12218,6 +12229,7 @@ static int advertiser_start_handler(ldmsd_req_ctxt_t reqc)
 				prdcr->port_no, prdcr->conn_intrvl_us, prdcr->conn_auth_dom_name,
 				(int)prdcr->obj.uid, (int)prdcr->obj.gid,
 				(unsigned)prdcr->obj.perm);
+			ldmsd_prdcr_unlock(prdcr);
 		}
 	}
 	ldmsd_prdcr_put(prdcr, ref_name);
