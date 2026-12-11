@@ -144,6 +144,12 @@ void __prdcr_set_del(ldmsd_prdcr_set_t set)
 	if (set->updt_hint_entry.le_prev)
 		LIST_REMOVE(set, updt_hint_entry);
 
+	/*
+	 * Queued store events and in-flight updates and lookups hold
+	 * references on the producer set, so it can outlive its place in
+	 * the producer's set_tree, and the producer itself.
+	 */
+	ldmsd_prdcr_put(set->prdcr, "prdcr_set");
 	free(set->inst_name);
 	free(set);
 }
@@ -355,7 +361,14 @@ static void _add_cb(ldms_t xprt, ldmsd_prdcr_t prdcr, ldms_dir_set_t dset)
 				 __FUNCTION__, dset->inst_name);
 			return;
 		}
-		set->prdcr = prdcr;
+		/*
+		 * Called from prdcr_dir_cb() with the producer locked. The
+		 * xprt callbacks get the producer without a reference: it
+		 * stays alive while it has an xprt, because it cannot be
+		 * deleted until it is STOPPED, and it becomes STOPPED only
+		 * after the xprt is gone.
+		 */
+		set->prdcr = ldmsd_prdcr_get(prdcr, "prdcr_set");
 		ldmsd_prdcr_set_ref_get(set); 	/* set_tree reference */
 		rbt_ins(&prdcr->set_tree, &set->rbn);
 	} else {
@@ -1140,6 +1153,11 @@ int ldmsd_prdcr_del(const char *prdcr_name, ldmsd_sec_ctxt_t ctxt)
 		rc = EBUSY;
 		goto out_1;
 	}
+	/*
+	 * prdcr_reset_sets() empties set_tree before the producer becomes
+	 * STOPPED, which breaks the producer -> set -> producer cycle.
+	 */
+	assert(rbt_empty(&prdcr->set_tree));
 #ifdef _CFG_REF_DUMP_
 	ref_dump(&prdcr->obj.ref, prdcr->obj.name, stderr);
 #endif
