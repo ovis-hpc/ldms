@@ -2007,16 +2007,16 @@ static void destructor(ldmsd_plug_handle_t handle)
 {
 	test_sampler_t ts = ldmsd_plug_ctxt_get(handle);
 	struct test_sampler_schema *tschema;
-	while ((tschema = LIST_FIRST(&ts->schema_list))) {
-		LIST_REMOVE(tschema, entry);
+	/* test_sampler_schema_free() removes the schema from the list */
+	while ((tschema = LIST_FIRST(&ts->schema_list)))
 		test_sampler_schema_free(ts, tschema);
-	}
 
 	struct test_sampler_stream *ts_stream;
 	while ((ts_stream = LIST_FIRST(&ts->stream_list))) {
 		LIST_REMOVE(ts_stream, entry);
 		__stream_free(ts_stream);
 	}
+	free(ts);
 }
 
 struct ldmsd_sampler ldmsd_plugin_interface = {
