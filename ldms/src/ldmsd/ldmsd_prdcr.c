@@ -1162,21 +1162,19 @@ int ldmsd_prdcr_del(const char *prdcr_name, ldmsd_sec_ctxt_t ctxt)
 	ref_dump(&prdcr->obj.ref, prdcr->obj.name, stderr);
 #endif
 	/*
-	 * Check that only 'init', 'find', and 'cfgobj_tree' references
-	 * remain.
+	 * Refuse while an updater or producer listener lists the producer.
+	 * Transient references, e.g. from a status request, do not block
+	 * the delete; the producer is freed when the last one is put.
 	 */
-	if (ldmsd_cfgobj_refcount(&prdcr->obj) > 3) {
-		rc = EBUSY;
+	rc = ldmsd_cfgobj_unpublish(&prdcr->obj);
+	if (rc)
 		goto out_1;
-	}
 
 	ldmsd_stream_publisher_remove(prdcr_name);
 
-	/* removing from the tree */
-	rbt_del(cfgobj_trees[LDMSD_CFGOBJ_PRDCR], &prdcr->obj.rbn);
+	/* The "find" reference keeps the producer until out_0. */
 	ldmsd_prdcr_put(prdcr, "cfgobj_tree");
 	ldmsd_prdcr_put(prdcr, "init");
-	rc = 0;
 	/* let-through */
 out_1:
 	ldmsd_prdcr_unlock(prdcr);
@@ -1204,6 +1202,11 @@ int __ldmsd_prdcr_start(ldmsd_prdcr_t prdcr, ldmsd_sec_ctxt_t ctxt)
 	rc = ldmsd_cfgobj_access_check(&prdcr->obj, 0222, ctxt);
 	if (rc)
 		goto out;
+	/* The caller may have found the producer before it was deleted. */
+	if (ldmsd_cfgobj_is_deleted(&prdcr->obj)) {
+		rc = ENOENT;
+		goto out;
+	}
 
 	if (prdcr->type == LDMSD_PRDCR_TYPE_ADVERTISED_PASSIVE) {
 		if (prdcr->conn_state == LDMSD_PRDCR_STATE_STOPPED) {
