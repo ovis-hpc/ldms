@@ -21,3 +21,5 @@ dist_man7_MANS += ldms-sampler_hello_ldms_msg.man
 endif
 
 CLEANFILES = $(dist_man7_MANS)
+
+EXTRA_DIST = ldms-sampler_hello_ldms_msg.rst

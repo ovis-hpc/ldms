@@ -49,6 +49,7 @@ EXTRA_DIST += .gitignore \
               COPYING-TPP \
               ldms-sampler_geopm_sampler.man \
               README.md \
+              ldms_geopm_sampler_test_helper.sh \
               ldms_geopm_sampler_test.conf \
               ldms_geopm_sampler_test.expect \
               ldms_geopm_sampler_test_domain.conf \
