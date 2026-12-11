@@ -110,7 +110,6 @@ ldmsd_auth_new_with_auth(const char *name, const char *plugin,
 }
 
 ldmsd_cfgobj_t __cfgobj_find(const char *name, ldmsd_cfgobj_type_t type);
-extern struct rbt *cfgobj_trees[];
 
 int ldmsd_auth_del(const char *name, ldmsd_sec_ctxt_t ctxt)
 {
@@ -125,8 +124,12 @@ int ldmsd_auth_del(const char *name, ldmsd_sec_ctxt_t ctxt)
 	rc = ldmsd_cfgobj_access_check(&auth->obj, 0222, ctxt);
 	if (rc)
 		goto out;
-	/* remove from the tree */
-	rbt_del(cfgobj_trees[LDMSD_CFGOBJ_AUTH], &auth->obj.rbn);
+	/* remove from the tree; an auth domain has no users */
+	ldmsd_cfgobj_lock(&auth->obj);
+	rc = ldmsd_cfgobj_unpublish(&auth->obj);
+	ldmsd_cfgobj_unlock(&auth->obj);
+	if (rc)
+		goto out;
 	ldmsd_cfgobj_put(&auth->obj, "cfgobj_tree"); /* tree reference */
 	ldmsd_cfgobj_put(&auth->obj, "init"); /* correspond to `new` */
  out:

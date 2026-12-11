@@ -1130,7 +1130,6 @@ ldmsd_prdcr_new(const char *name, const char *xprt_name,
 			rx_rate, 1);
 }
 
-extern struct rbt *cfgobj_trees[];
 ldmsd_cfgobj_t __cfgobj_find(const char *name, ldmsd_cfgobj_type_t type);
 
 extern void ldmsd_stream_publisher_remove(const char *p_name);

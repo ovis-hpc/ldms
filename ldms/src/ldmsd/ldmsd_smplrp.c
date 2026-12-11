@@ -1148,7 +1148,6 @@ ldmsd_smplrp_new_with_auth(const char *name, const char *json_cfg,
 	return NULL;
 }
 
-extern struct rbt *cfgobj_trees[];
 ldmsd_cfgobj_t __cfgobj_find(const char *name, ldmsd_cfgobj_type_t type);
 
 int ldmsd_smplrp_del(const char *name, ldmsd_sec_ctxt_t ctxt)
@@ -1167,7 +1166,10 @@ int ldmsd_smplrp_del(const char *name, ldmsd_sec_ctxt_t ctxt)
 		rc = EBUSY;
 		goto out_1;
 	}
-	rbt_del(cfgobj_trees[LDMSD_CFGOBJ_SMPLRP], &p->obj.rbn);
+	/* Marks it deleted, so that a concurrent start does not subscribe. */
+	rc = ldmsd_cfgobj_unpublish(&p->obj);
+	if (rc)
+		goto out_1;
 	ldmsd_cfgobj_put(&p->obj, "cfgobj_tree"); /* tree reference */
 	ldmsd_cfgobj_put(&p->obj, "init");        /* create reference */
  out_1:
@@ -1351,6 +1353,15 @@ int ldmsd_smplrp_start(const char *name, ldmsd_sec_ctxt_t ctxt)
 		goto out_0;
 	}
 	ldmsd_smplrp_lock(p);
+	/*
+	 * The tree lock was dropped after the find, so a concurrent delete
+	 * may have removed it; a deleted smplrp must stay unsubscribed.
+	 */
+	if (ldmsd_cfgobj_is_deleted(&p->obj)) {
+		SMPLRP_ERROR("'%s' not found\n", name);
+		rc = ENOENT;
+		goto out_1;
+	}
 	if (p->state != LDMSD_SMPLRP_STOPPED) {
 		SMPLRP_ERROR("'%s' is busy\n", name);
 		rc = EBUSY;

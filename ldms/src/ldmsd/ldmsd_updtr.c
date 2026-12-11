@@ -1074,7 +1074,6 @@ ldmsd_updtr_new(const char *name, char *interval_str,
 				sctxt.crd.uid, sctxt.crd.gid, 0777);
 }
 
-extern struct rbt *cfgobj_trees[];
 ldmsd_cfgobj_t __cfgobj_find(const char *name, ldmsd_cfgobj_type_t type);
 
 int ldmsd_updtr_del(const char *updtr_name, ldmsd_sec_ctxt_t ctxt)
