@@ -1710,8 +1710,15 @@ static void help_stream_status()
 {
 	printf( "\nDump the stream information\n\n"
 		"Parameters:\n"
-		"   [reset=]     If true, reset the statistics of all streams after returning the values.\n"
-		"                The default is false.\n");
+		"   [reset=]     Deprecated. ldmsd ignores it. Use stream_status_reset instead.\n");
+}
+
+static void help_stream_status_reset()
+{
+	printf( "\nReset the statistics of all streams. This is the reset-only\n"
+		"counterpart of stream_status.\n\n"
+		"Parameters:\n"
+		"   NONE\n");
 }
 
 static double __info_rate(json_entity_t info)
@@ -1844,7 +1851,16 @@ static void help_xprt_stats()
 {
 	printf( "\nQuery the daemon's transport telemetry data\n\n"
 		"Parameters:\n"
-		"     [reset=]   If true, reset the statistics after returning them\n");
+		"     [reset=]   Deprecated. ldmsd ignores it. Use xprt_stats_reset instead.\n");
+}
+
+static void help_xprt_stats_reset()
+{
+	printf( "\nReset the daemon's transport telemetry data. This is the reset-only\n"
+		"counterpart of xprt_stats.\n\n"
+		"Parameters:\n"
+		"     [hist_recalibrate=]  If true, also recalibrate the bins and boundaries\n"
+		"                          of the operation histograms. The default is false.\n");
 }
 
 static void resp_xprt_stats(ldmsd_req_hdr_t resp, size_t len, uint32_t rsp_err)
@@ -1916,8 +1932,15 @@ static void help_thread_stats()
 {
 	printf( "\nQuery the daemon's thread utilization statistics\n\n"
 		"Parameter:\n"
-		"[reset=]   If true, reset the statistics after returning the values.\n"
-		"           The default is false.\n");
+		"[reset=]   Deprecated. ldmsd ignores it. Use thread_stats_reset instead.\n");
+}
+
+static void help_thread_stats_reset()
+{
+	printf( "\nReset the daemon's thread utilization statistics. This is the\n"
+		"reset-only counterpart of thread_stats.\n\n"
+		"Parameter:\n"
+		"NONE\n");
 }
 
 static void resp_thread_stats(ldmsd_req_hdr_t resp, size_t len, uint32_t rsp_err)
@@ -2326,6 +2349,7 @@ static struct command command_tbl[] = {
 	{ "stop", LDMSD_PLUGN_STOP_REQ, NULL, help_stop, resp_generic },
 	{ "stream_client_dump", LDMSD_STREAM_CLIENT_DUMP_REQ, NULL, help_stream_client_dump, resp_stream_client_dump },
 	{ "stream_status", LDMSD_STREAM_STATUS_REQ, NULL, help_stream_status, resp_stream_status },
+	{ "stream_status_reset", LDMSD_STREAM_STATUS_RESET_REQ, NULL, help_stream_status_reset, resp_generic },
 	{ "strgp_add", LDMSD_STRGP_ADD_REQ, NULL, help_strgp_add, resp_generic },
 	{ "strgp_del", LDMSD_STRGP_DEL_REQ, NULL, help_strgp_del, resp_generic },
 	{ "strgp_metric_add", LDMSD_STRGP_METRIC_ADD_REQ, NULL, help_strgp_metric_add, resp_generic },
@@ -2338,6 +2362,7 @@ static struct command command_tbl[] = {
 	{ "subscribe", LDMSD_STREAM_SUBSCRIBE_REQ, NULL, help_subscribe, resp_generic },
 	{ "term", LDMSD_PLUGN_TERM_REQ, NULL, help_term, resp_generic },
 	{ "thread_stats", LDMSD_THREAD_STATS_REQ, NULL, help_thread_stats, resp_thread_stats },
+	{ "thread_stats_reset", LDMSD_THREAD_STATS_RESET_REQ, NULL, help_thread_stats_reset, resp_generic },
 	{ "udata", LDMSD_SET_UDATA_REQ, NULL, help_udata, resp_generic },
 	{ "udata_regex", LDMSD_SET_UDATA_REGEX_REQ, NULL, help_udata_regex, resp_generic },
 	{ "updtr_add", LDMSD_UPDTR_ADD_REQ, NULL, help_updtr_add, resp_generic },
@@ -2354,6 +2379,7 @@ static struct command command_tbl[] = {
 	{ "usage", LDMSD_PLUGN_USAGE_REQ, NULL, help_usage, resp_usage },
 	{ "version", LDMSD_VERSION_REQ, NULL, help_version , resp_generic },
 	{ "xprt_stats", LDMSD_XPRT_STATS_REQ, NULL, help_xprt_stats, resp_xprt_stats },
+	{ "xprt_stats_reset", LDMSD_XPRT_STATS_RESET_REQ, NULL, help_xprt_stats_reset, resp_generic },
 };
 
 void __print_all_command()
