@@ -93,12 +93,11 @@ struct storek_common {
 #define CSKC(x) \
 	((struct storek_common *)&((x)->rename_template))
 
-/* containment for globals. */
+/* Per-instance plugin name and log, passed to the common helpers. */
 struct csv_plugin_static {
 	const char *pname; /**< plugin full name */
 	ovis_log_t mylog;
-} plugin_globals;
-#define PG plugin_globals
+};
 
 #define ROLL_COMMON \
 	char *filename; \
@@ -272,13 +271,11 @@ int csv_row_format_types_common(int typeformat, FILE* file, const char *fpath,
 		struct csv_plugin_static *cps, ldms_set_t set,
 		struct ldmsd_row_s *row);
 
-#define OPEN_STORE_COMMON(pa, h) open_store_common(pa, CSHC(h), &PG)
 /**
  * configurations for the store plugin.
  */
 int open_store_common(struct plugattr *pa, struct csv_store_handle_common *s_handle, struct csv_plugin_static *cps);
 
-#define CLOSE_STORE_COMMON(h) close_store_common(CSHC(h), &PG)
 /** \brief clean up handle fields configured by open_store_common */
 extern void close_store_common(struct csv_store_handle_common *s_handle, struct csv_plugin_static *cps);
 
@@ -326,9 +323,5 @@ void print_csv_store_handle_common(struct csv_store_handle_common *s_handle, str
 		"         - create_uid  The numeric user id for output creation.\n" \
 		"         - create_gid  The numeric group id for output creation.\n" \
 		"         - create_perm  The octal permission bits for output creation.\n"
-
-#define LIB_CTOR_COMMON(cps)
-
-#define LIB_DTOR_COMMON(cps)
 
 #endif /* store_csv_common_h_seen */

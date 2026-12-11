@@ -111,6 +111,9 @@ typedef struct store_csv_s {
 
 	int init;
 
+	/* This instance's name and log (owned by ldmsd); also passed to the
+	 * store_csv_common helpers. */
+	struct csv_plugin_static cps;
 } *store_csv_t;
 
 /** ROLLTYPES documents rolltype and is used in help output. Also used for buffering */
@@ -139,15 +142,18 @@ typedef struct store_csv_s {
 /** Interval to check for passing the record or byte count limits. */
 #define ROLL_LIMIT_INTERVAL 60
 
-static ovis_log_t mylog;
-
-#define ERR_LOG(FMT, ...) do { \
-	ovis_log(mylog, OVIS_LERROR, FMT, ## __VA_ARGS__); \
+/*
+ * store_csv is a multi-instance plugin, so it must not keep its log handle
+ * in a static: each instance's log is deregistered when that instance is
+ * terminated. Always log through the owning instance's sc->cps.mylog.
+ */
+#define ERR_LOG(LOG, FMT, ...) do { \
+	ovis_log(LOG, OVIS_LERROR, FMT, ## __VA_ARGS__); \
 	assert(0 == "DEBUG"); \
 } while(0)
 
-#define INFO_LOG(FMT, ...) do { \
-	ovis_log(mylog, OVIS_LINFO, FMT, ## __VA_ARGS__); \
+#define INFO_LOG(LOG, FMT, ...) do { \
+	ovis_log(LOG, OVIS_LINFO, FMT, ## __VA_ARGS__); \
 } while(0)
 
 struct csv_lent {
@@ -215,12 +221,12 @@ struct csv_row_store_handle {
 	struct rbt row_schema_rbt;
 };
 
-static char* allocStoreKey(const char* container, const char* schema){
+static char* allocStoreKey(ovis_log_t log, const char* container, const char* schema){
 
   if ((container == NULL) || (schema == NULL) ||
       (strlen(container) == 0) ||
       (strlen(schema) == 0)){
-    ovis_log(mylog, OVIS_LERROR, "container or schema null or empty. cannot create key\n");
+    ovis_log(log, OVIS_LERROR, "container or schema null or empty. cannot create key\n");
     return NULL;
   }
 
@@ -285,7 +291,7 @@ static void roll_cb(void *obj, void *cb_arg)
 		}
 		break;
 	default:
-		ovis_log(mylog, OVIS_LDEBUG, "Error: unexpected rolltype in store(%d)\n",
+		ovis_log(sc->cps.mylog, OVIS_LDEBUG, "Error: unexpected rolltype in store(%d)\n",
 		       sc->rolltype);
 		break;
 	}
@@ -301,7 +307,7 @@ static void roll_cb(void *obj, void *cb_arg)
 	/* new filename */
 	len = asprintf(&new_filename, "%s.%ld", s_handle->path, appx);
 	if (len < 0) {
-		ERR_LOG("out of memory: %s:%s():%d\n", __FILE__, __func__, __LINE__);
+		ERR_LOG(sc->cps.mylog, "out of memory: %s:%s():%d\n", __FILE__, __func__, __LINE__);
 		goto out;
 	}
 
@@ -313,7 +319,7 @@ static void roll_cb(void *obj, void *cb_arg)
 		len = asprintf(&new_headerfilename, "%s", new_filename);
 	}
 	if (len < 0) {
-		ERR_LOG("out of memory: %s:%s():%d\n", __FILE__, __func__, __LINE__);
+		ERR_LOG(sc->cps.mylog, "out of memory: %s:%s():%d\n", __FILE__, __func__, __LINE__);
 		goto err_1;
 	}
 
@@ -321,7 +327,7 @@ static void roll_cb(void *obj, void *cb_arg)
 	if (s_handle->typeheader) {
 		len = asprintf(&new_typefilename,  "%s.KIND.%ld", s_handle->path, appx);
 		if (len < 0) {
-			ERR_LOG("out of memory: %s:%s():%d\n", __FILE__, __func__, __LINE__);
+			ERR_LOG(sc->cps.mylog, "out of memory: %s:%s():%d\n", __FILE__, __func__, __LINE__);
 			goto err_2;
 		}
 	}
@@ -332,7 +338,7 @@ static void roll_cb(void *obj, void *cb_arg)
 	nfp = fopen_perm(new_filename, "a+", LDMSD_DEFAULT_FILE_PERM);
 	if (!nfp){
 		//we cant open the new file, skip
-		ERR_LOG("cannot open file <%s>\n", new_filename);
+		ERR_LOG(sc->cps.mylog, "cannot open file <%s>\n", new_filename);
 		goto err_2;
 	}
 	ch_output(nfp, new_filename, CSHC(s_handle), cps);
@@ -343,7 +349,7 @@ static void roll_cb(void *obj, void *cb_arg)
 		nhfp = fopen_perm(new_headerfilename, "w", LDMSD_DEFAULT_FILE_PERM);
 		if (!nhfp){
 			fclose(nfp);
-			ERR_LOG("cannot open file <%s>\n", new_headerfilename);
+			ERR_LOG(sc->cps.mylog, "cannot open file <%s>\n", new_headerfilename);
 			goto err_4;
 		}
 		ch_output(nhfp, new_headerfilename, CSHC(s_handle), cps);
@@ -408,7 +414,7 @@ static int handleRollover(store_csv_t sc){
 	pthread_mutex_lock(&sc->cfg_lock);
 
 	rca.appx = time(NULL);
-	rca.cps  = &PG;
+	rca.cps  = &sc->cps;
 	rca.sc   = sc;
 	idx_traverse(sc->store_idx, roll_cb, (void *)&rca);
 
@@ -495,7 +501,7 @@ static void* rolloverThreadInit(void* m){
 static int config_handle(struct csv_store_handle *s_handle)
 {
 	store_csv_t sc = s_handle->sc;
-	int cic_err = OPEN_STORE_COMMON(sc->pa, s_handle);
+	int cic_err = open_store_common(sc->pa, CSHC(s_handle), &sc->cps);
 	if ( cic_err != 0 ) {
 		return cic_err;
 	}
@@ -505,14 +511,14 @@ static int config_handle(struct csv_store_handle *s_handle)
 	bool r = false; /* default if not in pa */
 	int cvt = ldmsd_plugattr_bool(sc->pa, "userdata", k, &r);
 	if (cvt == -1) {
-		ovis_log(mylog, OVIS_LERROR, "improper userdata= input.\n");
+		ovis_log(sc->cps.mylog, OVIS_LERROR, "improper userdata= input.\n");
 		return EINVAL;
 	}
 	s_handle->udata = r;
 	r = true;
 	cvt = ldmsd_plugattr_bool(sc->pa, "expand_array", k, &r);
 	if (cvt == -1) {
-		ovis_log(mylog, OVIS_LERROR, "improper expand_array= input.\n");
+		ovis_log(sc->cps.mylog, OVIS_LERROR, "improper expand_array= input.\n");
 		return EINVAL;
 	}
 	s_handle->expand_array = r;
@@ -534,10 +540,10 @@ static int config_handle(struct csv_store_handle *s_handle)
 }
 
 /* return 1 if blacklisted attr/kw found in avl/kwl, else 0 */
-static int attr_blacklist(const char **bad, const struct attr_value_list *kwl, const struct attr_value_list *avl, const char *context)
+static int attr_blacklist(ovis_log_t log, const char **bad, const struct attr_value_list *kwl, const struct attr_value_list *avl, const char *context)
 {
 	if (!bad) {
-		ovis_log(mylog, OVIS_LERROR, "attr_blacklist miscalled.\n");
+		ovis_log(log, OVIS_LERROR, "attr_blacklist miscalled.\n");
 		return 1;
 	}
 	int badcount = 0;
@@ -547,7 +553,7 @@ static int attr_blacklist(const char **bad, const struct attr_value_list *kwl, c
 			int i = av_idx_of(kwl, *p);
 			if (i != -1) {
 				badcount++;
-				ovis_log(mylog, OVIS_LERROR, "%s %s.\n",
+				ovis_log(log, OVIS_LERROR, "%s %s.\n",
 					*p, context);
 			}
 			p++;
@@ -559,7 +565,7 @@ static int attr_blacklist(const char **bad, const struct attr_value_list *kwl, c
 			int i = av_idx_of(avl, *p);
 			if (i != -1) {
 				badcount++;
-				ovis_log(mylog, OVIS_LERROR, "%s %s.\n",
+				ovis_log(log, OVIS_LERROR, "%s %s.\n",
 					*p, context);
 			}
 			p++;
@@ -601,7 +607,7 @@ static const char *update_blacklist[] = {
 static int update_config(store_csv_t sc, struct attr_value_list *kwl, struct attr_value_list *avl, const char *container, const char *schema)
 {
 	int rc = 0;
-	char *k = allocStoreKey(container, schema);
+	char *k = allocStoreKey(sc->cps.mylog, container, schema);
 	if (!k) {
 		return ENOMEM;
 	}
@@ -609,19 +615,19 @@ static int update_config(store_csv_t sc, struct attr_value_list *kwl, struct att
 	struct csv_store_handle *s_handle = NULL;
 	s_handle = idx_find(sc->store_idx, (void *)k, strlen(k));
 	if (s_handle) {
-		ovis_log(mylog, OVIS_LWARNING, PNAME " updating config on %s not allowed after store is running.\n", k);
+		ovis_log(sc->cps.mylog, OVIS_LWARNING, PNAME " updating config on %s not allowed after store is running.\n", k);
 		/* s_handle *could* consult pa again, but that
 		is up to the implementation of store().
 		Right now it never uses pa after open_store.
 	       	*/
 	} else {
-		ovis_log(mylog, OVIS_LINFO, PNAME " adding config on %s.\n", k);
-		int bl = attr_blacklist(update_blacklist, kwl, avl,
+		ovis_log(sc->cps.mylog, OVIS_LINFO, PNAME " adding config on %s.\n", k);
+		int bl = attr_blacklist(sc->cps.mylog, update_blacklist, kwl, avl,
 			      	"not allowed in add");
 		if (bl) {
 			char *as = av_to_string(avl, 0);
 			char *ks = av_to_string(kwl, 0);
-			ovis_log(mylog, OVIS_LINFO, "fix config args %s %s\n",
+			ovis_log(sc->cps.mylog, OVIS_LINFO, "fix config args %s %s\n",
 				       	as, ks);
 			free(as);
 			free(ks);
@@ -630,10 +636,10 @@ static int update_config(store_csv_t sc, struct attr_value_list *kwl, struct att
 		}
 		rc = ldmsd_plugattr_add(sc->pa, avl, kwl, update_blacklist, update_blacklist, dep, KEY_PLUG_ATTR);
 		if (rc == EEXIST) {
-			ovis_log(mylog, OVIS_LERROR, PNAME
+			ovis_log(sc->cps.mylog, OVIS_LERROR, PNAME
 				" cannot repeat config on %s.\n", k);
 		} else if (rc != 0) {
-			ovis_log(mylog, OVIS_LINFO, PNAME
+			ovis_log(sc->cps.mylog, OVIS_LINFO, PNAME
 				" config failed (%d) on %s.\n", rc, k);
 		}
 	}
@@ -678,10 +684,10 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 		__sc_init(sc);
 	}
 
-	rc = ldmsd_plugattr_config_check(attributes, keywords, avl, kwl, dep, PG.pname);
+	rc = ldmsd_plugattr_config_check(attributes, keywords, avl, kwl, dep, sc->cps.pname);
 	if (rc != 0) {
-		int warnon = (ovis_log_get_level(mylog) > OVIS_LWARNING);
-		ovis_log(mylog, OVIS_LERROR, "Config arguments unexpected.%s\n",
+		int warnon = (ovis_log_get_level(sc->cps.mylog) > OVIS_LWARNING);
+		ovis_log(sc->cps.mylog, OVIS_LERROR, "Config arguments unexpected.%s\n",
 		       	(warnon ? " Enable log level WARNING for details." : ""));
 		return EINVAL;
 	}
@@ -691,31 +697,31 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 	char* conf = av_value(avl, "opt_file");
 	/* this section changes if strgp name is store handle instance name */
 	if ((cn && !sn) || (sn && !cn)) {
-		ovis_log(mylog, OVIS_LERROR, PNAME
+		ovis_log(sc->cps.mylog, OVIS_LERROR, PNAME
 			" config arguments schema and container must be used together (for particular container/schema) or not used (to set defaults).\n");
 		if (sn)
-			ovis_log(mylog, OVIS_LERROR, "schema=%s.\n", cn);
+			ovis_log(sc->cps.mylog, OVIS_LERROR, "schema=%s.\n", cn);
 		if (cn)
-			ovis_log(mylog, OVIS_LERROR, "container=%s.\n", cn);
+			ovis_log(sc->cps.mylog, OVIS_LERROR, "container=%s.\n", cn);
 		return EINVAL;
 	}
 	if (cn && conf) {
-		ovis_log(mylog, OVIS_LERROR, PNAME
+		ovis_log(sc->cps.mylog, OVIS_LERROR, PNAME
 			" config arguments schema and opt_file must not be used together.\n");
 		return EINVAL;
 	}
 	if (cn && !sc->pa) {
-		ovis_log(mylog, OVIS_LERROR, PNAME
+		ovis_log(sc->cps.mylog, OVIS_LERROR, PNAME
 			"plugin defaults must be configured before specifics for container=%s schema=%s\n",
 			cn, sn);
 		return EINVAL;
 	}
 	if (cn && sc->pa) {
-		ovis_log(mylog, OVIS_LDEBUG, "parsing specific schema option\n");
+		ovis_log(sc->cps.mylog, OVIS_LDEBUG, "parsing specific schema option\n");
 		return update_config(sc, kwl, avl, cn, sn);
 	}
 	if (sc->pa) {
-		ovis_log(mylog, OVIS_LINFO, "config of defaults cannot be repeated.\n");
+		ovis_log(sc->cps.mylog, OVIS_LINFO, "config of defaults cannot be repeated.\n");
 		return EINVAL;
 	}
 
@@ -726,17 +732,17 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 	sc->pa = ldmsd_plugattr_create(conf, PNAME, avl, kwl,
 			init_blacklist, init_blacklist, dep, KEY_PLUG_ATTR);
 	if (!sc->pa) {
-		ovis_log(mylog, OVIS_LERROR, "Reminder: omit 'config name=<>' from lines in opt_file\n");
-		ovis_log(mylog, OVIS_LERROR, "error parsing %s\n", conf);
+		ovis_log(sc->cps.mylog, OVIS_LERROR, "Reminder: omit 'config name=<>' from lines in opt_file\n");
+		ovis_log(sc->cps.mylog, OVIS_LERROR, "error parsing %s\n", conf);
 		rc = EINVAL;
 		goto out;
 	}
 
-	ovis_log(mylog, OVIS_LDEBUG, "parsed %s\n", conf);
+	ovis_log(sc->cps.mylog, OVIS_LDEBUG, "parsed %s\n", conf);
 
 	cvt = ldmsd_plugattr_bool(sc->pa, "use_stdout", NULL, &sc->use_stdout);
 	if (cvt == -1) {
-		ovis_log(mylog, OVIS_LERROR, "expected boole for use_stdout= input.\n");
+		ovis_log(sc->cps.mylog, OVIS_LERROR, "expected boole for use_stdout= input.\n");
 		rc = EINVAL;
 		goto out;
 	}
@@ -744,7 +750,7 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 	const char *s = ldmsd_plugattr_value(sc->pa, "path", NULL);
 	rc = 0;
 	if (!s && !sc->use_stdout) {
-		ovis_log(mylog, OVIS_LERROR, PNAME
+		ovis_log(sc->cps.mylog, OVIS_LERROR, PNAME
 			": config requires path=value be provided in opt_file or arguments (unless use_stdout=1).\n");
 		ldmsd_plugattr_destroy(sc->pa);
 		sc->pa = NULL;
@@ -753,7 +759,7 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 	}
 
 	if (s && sc->use_stdout) {
-		ovis_log(mylog, OVIS_LERROR, PNAME
+		ovis_log(sc->cps.mylog, OVIS_LERROR, PNAME
 			": path= and use_stdout=1 are incompatible.\n");
 		ldmsd_plugattr_destroy(sc->pa);
 		sc->pa = NULL;
@@ -762,7 +768,7 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 	}
 
 	if (sc->rolltype != -1) {
-		ovis_log(mylog, OVIS_LWARNING, "%s: repeated rollover config is ignored.\n", PNAME);
+		ovis_log(sc->cps.mylog, OVIS_LWARNING, "%s: repeated rollover config is ignored.\n", PNAME);
 		rc = EINVAL;
 		goto out; /* rollover configured exactly once */
 	}
@@ -771,14 +777,14 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 	cvt = ldmsd_plugattr_s32(sc->pa, "rollagain", NULL, &ragain);
 	if (!cvt) {
 		if (ragain < 0) {
-			ovis_log(mylog, OVIS_LERROR, PNAME
+			ovis_log(sc->cps.mylog, OVIS_LERROR, PNAME
 				": bad rollagain= value %d\n", ragain);
 			rc = EINVAL;
 			goto out;
 		}
 	}
 	if (cvt == ENOTSUP) {
-		ovis_log(mylog, OVIS_LERROR, "improper rollagain= input.\n");
+		ovis_log(sc->cps.mylog, OVIS_LERROR, "improper rollagain= input.\n");
 		rc = EINVAL;
 		goto out;
 	}
@@ -786,14 +792,14 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 	cvt = ldmsd_plugattr_s32(sc->pa, "rollover", NULL, &roll);
 	if (!cvt) {
 		if (roll < 0) {
-			ovis_log(mylog, OVIS_LERROR, PNAME
+			ovis_log(sc->cps.mylog, OVIS_LERROR, PNAME
 				": Error: bad rollover value %d\n", roll);
 			rc = EINVAL;
 			goto out;
 		}
 	}
 	if (cvt == ENOTSUP) {
-		ovis_log(mylog, OVIS_LERROR, "improper rollover= input.\n");
+		ovis_log(sc->cps.mylog, OVIS_LERROR, "improper rollover= input.\n");
 		rc = EINVAL;
 		goto out;
 	}
@@ -802,39 +808,39 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 	if (!cvt) {
 		if (roll < 0) {
 			/* rolltype not valid without rollover also */
-			ovis_log(mylog, OVIS_LERROR, PNAME
+			ovis_log(sc->cps.mylog, OVIS_LERROR, PNAME
 				": rolltype given without rollover.\n");
 			rc = EINVAL;
 			goto out;
 		}
 		if (rollmethod < MINROLLTYPE || rollmethod > MAXROLLTYPE) {
-			ovis_log(mylog, OVIS_LERROR, PNAME
+			ovis_log(sc->cps.mylog, OVIS_LERROR, PNAME
 				": rolltype out of range.\n");
 			rc = EINVAL;
 			goto out;
 		}
 		if (rollmethod == 5 && (roll < 0 || ragain < roll || ragain < MIN_ROLL_1)) {
-			ERR_LOG( "rolltype=5 needs rollagain > max(rollover,10)\n");
-			ovis_log(mylog, OVIS_LERROR, "rollagain=%d rollover=%d\n",
+			ERR_LOG(sc->cps.mylog, "rolltype=5 needs rollagain > max(rollover,10)\n");
+			ovis_log(sc->cps.mylog, OVIS_LERROR, "rollagain=%d rollover=%d\n",
 			       roll, ragain);
 			rc = EINVAL;
 			goto out;
 		}
 	}
 	if (cvt == ENOTSUP) {
-		ovis_log(mylog, OVIS_LERROR, "improper rolltype= input.\n");
+		ovis_log(sc->cps.mylog, OVIS_LERROR, "improper rolltype= input.\n");
 		rc = EINVAL;
 		goto out;
 	}
 	cvt = ldmsd_plugattr_bool(sc->pa, "rollempty", NULL, &sc->rollempty);
 	if (cvt == -1) {
-		ovis_log(mylog, OVIS_LERROR, "expected boole for rollempty= input.\n");
+		ovis_log(sc->cps.mylog, OVIS_LERROR, "expected boole for rollempty= input.\n");
 		rc = EINVAL;
 		goto out;
 	}
 
 	if (sc->use_stdout && rollmethod >= MINROLLTYPE) {
-		ovis_log(mylog, OVIS_LERROR, PNAME
+		ovis_log(sc->cps.mylog, OVIS_LERROR, PNAME
 			": use_stdout is incompatible with rollover.\n");
 		rc = EINVAL;
 		goto out;
@@ -843,7 +849,7 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 	if (!sc->store_idx) {
 		sc->store_idx = idx_create();
 		if (!sc->store_idx) {
-			ovis_log(mylog, OVIS_LERROR, "idx_create() error: %d\n", errno);
+			ovis_log(sc->cps.mylog, OVIS_LERROR, "idx_create() error: %d\n", errno);
 			rc = errno;
 			goto out;
 		}
@@ -907,18 +913,18 @@ static int print_header_from_row(struct csv_store_handle *s_handle,
 	FILE* fp;
 
 	if (s_handle == NULL){
-		ovis_log(mylog, OVIS_LERROR, "Null store handle. Cannot print header\n");
+		ovis_log(NULL, OVIS_LERROR, PNAME ": Null store handle. Cannot print header\n");
 		return EINVAL;
 	}
 	s_handle->printheader = DONT_PRINT_HEADER;
 
 	fp = s_handle->headerfile;
 	if (!fp){
-		ovis_log(mylog, OVIS_LERROR, "Cannot print header. No headerfile\n");
+		ovis_log(s_handle->sc->cps.mylog, OVIS_LERROR, "Cannot print header. No headerfile\n");
 		return EINVAL;
 	}
 	csv_row_format_header(fp, s_handle->headerfilename, CCSHC(s_handle), s_handle->udata,
-                                 &PG, set, row,
+                                 &s_handle->sc->cps, set, row,
                                  s_handle->time_format);
 
 	/* Flush for the header, whether or not it is the data file as well */
@@ -935,14 +941,14 @@ static int print_header_from_row(struct csv_store_handle *s_handle,
 		fp = fopen_perm(s_handle->typefilename, "w", LDMSD_DEFAULT_FILE_PERM);
 		if (!fp) {
 			int rc = errno;
-			ovis_log(mylog, OVIS_LERROR, "print_header: %s "
+			ovis_log(s_handle->sc->cps.mylog, OVIS_LERROR, "print_header: %s "
 				"failed to open types file (%d).\n",
 				s_handle->typefilename, rc);
 		} else {
-			ch_output(fp, s_handle->typefilename, CSHC(s_handle), &PG);
+			ch_output(fp, s_handle->typefilename, CSHC(s_handle), &s_handle->sc->cps);
 			csv_row_format_types_common(s_handle->typeheader, fp,
 				s_handle->typefilename, CCSHC(s_handle),
-				s_handle->udata, &PG, set,
+				s_handle->udata, &s_handle->sc->cps, set,
 				row);
 			fclose(fp);
 		}
@@ -965,7 +971,7 @@ static int print_header_from_store(struct csv_store_handle *s_handle, ldms_set_t
 	char tmp_path[PATH_MAX];
 
 	if (s_handle == NULL){
-		ovis_log(mylog, OVIS_LERROR, "Null store handle. Cannot print header\n");
+		ovis_log(NULL, OVIS_LERROR, PNAME ": Null store handle. Cannot print header\n");
 		return EINVAL;
 	}
 	store_csv_t sc = s_handle->sc;
@@ -973,7 +979,7 @@ static int print_header_from_store(struct csv_store_handle *s_handle, ldms_set_t
 
 	fp = s_handle->headerfile;
 	if (!fp){
-		ovis_log(mylog, OVIS_LERROR, "Cannot print header. No headerfile\n");
+		ovis_log(sc->cps.mylog, OVIS_LERROR, "Cannot print header. No headerfile\n");
 		return EINVAL;
 	}
 	int ec;
@@ -993,7 +999,7 @@ static int print_header_from_store(struct csv_store_handle *s_handle, ldms_set_t
 	}
 	(void)ec;
 	csv_format_header_common(fp, tmp_path, CCSHC(s_handle), s_handle->udata,
-                                 &PG, set, metric_array, metric_count,
+                                 &sc->cps, set, metric_array, metric_count,
                                  s_handle->time_format);
 
 	/* Flush for the header, whether or not it is the data file as well */
@@ -1010,14 +1016,14 @@ static int print_header_from_store(struct csv_store_handle *s_handle, ldms_set_t
 		fp = fopen_perm(s_handle->typefilename, "w", LDMSD_DEFAULT_FILE_PERM);
 		if (!fp) {
 			int rc = errno;
-			ovis_log(mylog, OVIS_LERROR, "print_header: %s "
+			ovis_log(sc->cps.mylog, OVIS_LERROR, "print_header: %s "
 				"failed to open types file (%d).\n",
 				s_handle->typefilename, rc);
 		} else {
-			ch_output(fp, s_handle->typefilename, CSHC(s_handle), &PG);
+			ch_output(fp, s_handle->typefilename, CSHC(s_handle), &sc->cps);
 			csv_format_types_common(s_handle->typeheader, fp,
 				s_handle->typefilename, CCSHC(s_handle),
-				s_handle->udata, &PG, set,
+				s_handle->udata, &sc->cps, set,
 				metric_array, metric_count);
 			fclose(fp);
 		}
@@ -1042,7 +1048,7 @@ open_store(ldmsd_plug_handle_t handle, const char *container, const char* schema
 	struct csv_store_handle *s_handle = NULL;
 
         if (!container) {
-                ovis_log(mylog, OVIS_LERROR,
+                ovis_log(sc->cps.mylog, OVIS_LERROR,
                      "Plugin %s requires \"container=\" to be set in the "
                      "strgp_add command\n",
                      ldmsd_plug_name_get(handle));
@@ -1050,7 +1056,7 @@ open_store(ldmsd_plug_handle_t handle, const char *container, const char* schema
         }
 
 	if (!sc->pa) {
-		ovis_log(mylog, OVIS_LERROR, "config not called. cannot open.\n");
+		ovis_log(sc->cps.mylog, OVIS_LERROR, "config not called. cannot open.\n");
 		return NULL;
 	}
 
@@ -1063,7 +1069,7 @@ open_store(ldmsd_plug_handle_t handle, const char *container, const char* schema
 static inline void __print_check(struct csv_store_handle *sh, int rc)
 {
 	if (rc < 0) {
-		ovis_log(mylog, OVIS_LERROR, "Error %d writing to '%s'\n",
+		ovis_log(sh->sc->cps.mylog, OVIS_LERROR, "Error %d writing to '%s'\n",
 		       rc, sh->path);
 	} else {
 		sh->byte_count += rc;
@@ -1488,7 +1494,7 @@ store_metric(struct csv_store_handle *sh, const char *wsqt, uint64_t udata,
 		}
 		break;
 	default:
-		ovis_log(mylog, OVIS_LERROR, "Received unrecognized metric value type %d\n", mtype);
+		ovis_log(sh->sc->cps.mylog, OVIS_LERROR, "Received unrecognized metric value type %d\n", mtype);
 		/* print no value */
 		if (sh->udata) {
 			rc = fprintf(sh->file, ",");
@@ -1548,7 +1554,7 @@ static int store(ldmsd_plug_handle_t handle, ldmsd_store_handle_t _s_handle, ldm
 			if (LDMS_V_LIST == ldms_metric_type_get(set, metric_array[i])) {
 				s_handle->num_lists++;
 				if (s_handle->num_lists > 1) {
-					ovis_log(mylog, OVIS_LERROR,
+					ovis_log(s_handle->sc->cps.mylog, OVIS_LERROR,
 						"Set '%s' contains multiple lists. "
 						"Please store the set using a decomposition.\n",
 						ldms_set_instance_name_get(set));
@@ -1556,7 +1562,7 @@ static int store(ldmsd_plug_handle_t handle, ldmsd_store_handle_t _s_handle, ldm
 				}
 				if (0 == ldms_list_len(set,
 					ldms_metric_get(set, metric_array[i]))) {
-					ovis_log(mylog, OVIS_LERROR, "Set '%s' contains an empty list '%s'.\n",
+					ovis_log(s_handle->sc->cps.mylog, OVIS_LERROR, "Set '%s' contains an empty list '%s'.\n",
 						ldms_set_instance_name_get(set),
 						ldms_metric_name_get(set, metric_array[i]));
 					/*
@@ -1569,7 +1575,7 @@ static int store(ldmsd_plug_handle_t handle, ldmsd_store_handle_t _s_handle, ldm
 		}
 		s_handle->lents = malloc(s_handle->num_lists * sizeof(*s_handle->lents));
 		if (!s_handle->lents) {
-			ovis_log(mylog, OVIS_LCRITICAL, "Out of memory\n");
+			ovis_log(s_handle->sc->cps.mylog, OVIS_LCRITICAL, "Out of memory\n");
 			return ENOMEM;
 		}
 	} else if (s_handle->num_lists > 1) {
@@ -1586,7 +1592,7 @@ static int store(ldmsd_plug_handle_t handle, ldmsd_store_handle_t _s_handle, ldm
 
 	pthread_mutex_lock(&s_handle->lock);
 	if (!s_handle->file){
-		ovis_log(mylog, OVIS_LERROR, "Cannot insert values for <%s>: file is NULL\n",
+		ovis_log(s_handle->sc->cps.mylog, OVIS_LERROR, "Cannot insert values for <%s>: file is NULL\n",
 		       s_handle->path);
 		pthread_mutex_unlock(&s_handle->lock);
 		/* FIXME: will returning an error stop the store? */
@@ -1601,7 +1607,7 @@ static int store(ldmsd_plug_handle_t handle, ldmsd_store_handle_t _s_handle, ldm
 	case FIRST_PRINT_HEADER:
 		rc = print_header_from_store(s_handle, set, metric_array, metric_count);
 		if (rc){
-			ovis_log(mylog, OVIS_LERROR, "%s cannot print header: %d. Not storing\n",
+			ovis_log(s_handle->sc->cps.mylog, OVIS_LERROR, "%s cannot print header: %d. Not storing\n",
 			       s_handle->store_key, rc);
 			s_handle->printheader = BAD_HEADER;
 			pthread_mutex_unlock(&s_handle->lock);
@@ -1642,7 +1648,7 @@ static int store(ldmsd_plug_handle_t handle, ldmsd_store_handle_t _s_handle, ldm
 				/* List entry */
 				if (0 == ldms_list_len(set, mval)) {
 					name = ldms_metric_name_get(set, metric_array[i]);
-					ovis_log(mylog, OVIS_LERROR, PNAME " : set '%s' "
+					ovis_log(s_handle->sc->cps.mylog, OVIS_LERROR, PNAME " : set '%s' "
 						"containing an empty list '%s', "
 						"which is not supported. \n",
 						ldms_set_instance_name_get(set), name);
@@ -1719,7 +1725,7 @@ static int flush_store(ldmsd_plug_handle_t handle, ldmsd_store_handle_t _s_handl
 {
 	struct csv_store_handle *s_handle = _s_handle;
 	if (!s_handle) {
-		ovis_log(mylog, OVIS_LERROR, "flush error.\n");
+		ovis_log(ldmsd_plug_log_get(handle), OVIS_LERROR, "flush error.\n");
 		return -1;
 	}
 	pthread_mutex_lock(&s_handle->lock);
@@ -1732,7 +1738,7 @@ static void __csv_handle_close(struct csv_store_handle *s_handle)
 {
 	store_csv_t sc = s_handle->sc;
 	pthread_mutex_lock(&s_handle->lock);
-	ovis_log(mylog, OVIS_LDEBUG, "Closing with path <%s>\n",
+	ovis_log(sc->cps.mylog, OVIS_LDEBUG, "Closing with path <%s>\n",
 	       s_handle->path);
 	if (s_handle->file) {
 		fflush(s_handle->file);
@@ -1747,7 +1753,7 @@ static void __csv_handle_close(struct csv_store_handle *s_handle)
 	if (s_handle->headerfile && s_handle->altheader)
 		fclose(s_handle->headerfile);
 	s_handle->headerfile = NULL;
-	CLOSE_STORE_COMMON(s_handle);
+	close_store_common(CSHC(s_handle), &sc->cps);
 
 	idx_delete(sc->store_idx, s_handle->store_key, strlen(s_handle->store_key));
 
@@ -1765,7 +1771,7 @@ static void csv_store_handle_put(struct csv_store_handle *s_handle)
 {
 	assert(s_handle->ref_count > 0);
 	if (s_handle->ref_count == 0) {
-		ERR_LOG("%s:%s():%d s_handle->ref_count is 0\n", __FILE__, __func__, __LINE__);
+		ERR_LOG(s_handle->sc->cps.mylog, "%s:%s():%d s_handle->ref_count is 0\n", __FILE__, __func__, __LINE__);
 		return;
 	}
 	s_handle->ref_count--;
@@ -1809,7 +1815,7 @@ static void close_store(ldmsd_plug_handle_t handle, ldmsd_store_handle_t _s_hand
 		__csv_row_handle_close((void*)s_handle);
 		break;
 	default:
-		ERR_LOG("Unknown csv_handle type: %d\n", s_handle->type);
+		ERR_LOG(sc->cps.mylog, "Unknown csv_handle type: %d\n", s_handle->type);
 	}
 	pthread_mutex_unlock(&sc->cfg_lock);
 }
@@ -1838,7 +1844,7 @@ csv_store_handle_get(store_csv_t sc, const char *container, const char *schema)
 	char *store_key;
 	char path[PATH_MAX];
 
-	store_key = allocStoreKey(container, schema);
+	store_key = allocStoreKey(sc->cps.mylog, container, schema);
 	if (!store_key)
 		goto err_0;
 
@@ -1853,7 +1859,7 @@ csv_store_handle_get(store_csv_t sc, const char *container, const char *schema)
 	/* CSV file not opened yet */
 	s_handle = calloc(1, sizeof(*s_handle));
 	if (!s_handle) {
-		ERR_LOG("Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
+		ERR_LOG(sc->cps.mylog, "Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
 		goto err_1;
 	}
 	s_handle->sc = sc;
@@ -1863,7 +1869,7 @@ csv_store_handle_get(store_csv_t sc, const char *container, const char *schema)
 	s_handle->store_key = store_key; /* give store_key to s_handle */
 	const char *root_path = ldmsd_plugattr_value(sc->pa, "path", store_key);
 	if (!root_path && !sc->use_stdout) {
-		ERR_LOG("`path` plugin attribute is not set\n");
+		ERR_LOG(sc->cps.mylog, "`path` plugin attribute is not set\n");
 		errno = EINVAL;
 		goto err_2;
 	}
@@ -1873,17 +1879,17 @@ csv_store_handle_get(store_csv_t sc, const char *container, const char *schema)
 		len = asprintf(&s_handle->path, "%s/%s/%s", root_path, container, schema);
 	}
 	if (len < 0) {
-		ERR_LOG("Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
+		ERR_LOG(sc->cps.mylog, "Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
 		goto err_2;
 	}
 	s_handle->container = strdup(container);
 	if (!s_handle->container) {
-		ERR_LOG("Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
+		ERR_LOG(sc->cps.mylog, "Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
 		goto err_3;
 	}
 	s_handle->schema = strdup(schema);
 	if (!s_handle->schema) {
-		ERR_LOG("Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
+		ERR_LOG(sc->cps.mylog, "Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
 		goto err_4;
 	}
 	s_handle->printheader = FIRST_PRINT_HEADER;
@@ -1893,9 +1899,9 @@ csv_store_handle_get(store_csv_t sc, const char *container, const char *schema)
 
 	if (!sc->use_stdout) {
 		snprintf(path, sizeof(path), "%s/%s", root_path, container);
-		rc = create_outdir(path, CSHC(s_handle), &PG);
+		rc = create_outdir(path, CSHC(s_handle), &sc->cps);
 		if (rc) {
-			ERR_LOG("Failure %d creating directory containing '%s'\n", errno, path);
+			ERR_LOG(sc->cps.mylog, "Failure %d creating directory containing '%s'\n", errno, path);
 			goto err_5;
 		}
 	}
@@ -1912,7 +1918,7 @@ csv_store_handle_get(store_csv_t sc, const char *container, const char *schema)
 		len = asprintf(&s_handle->filename, "%s", s_handle->path);
 	}
 	if (len < 0) {
-		ERR_LOG("Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
+		ERR_LOG(sc->cps.mylog, "Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
 		goto err_5;
 	}
 
@@ -1924,11 +1930,11 @@ csv_store_handle_get(store_csv_t sc, const char *container, const char *schema)
 	}
 	s_handle->otime = appx;
 	if (!s_handle->file) {
-		ERR_LOG("Error %d opening the file %s.\n", errno, s_handle->path);
+		ERR_LOG(sc->cps.mylog, "Error %d opening the file %s.\n", errno, s_handle->path);
 		goto err_6;
 	}
 	if (!sc->use_stdout) {
-		ch_output(s_handle->file, s_handle->filename, CSHC(s_handle), &PG);
+		ch_output(s_handle->file, s_handle->filename, CSHC(s_handle), &sc->cps);
 	}
 
 	/* header file name */
@@ -1944,7 +1950,7 @@ csv_store_handle_get(store_csv_t sc, const char *container, const char *schema)
 	}
 
 	if (len < 0) {
-		ERR_LOG("Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
+		ERR_LOG(sc->cps.mylog, "Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
 		goto err_7;
 	}
 
@@ -1958,10 +1964,10 @@ csv_store_handle_get(store_csv_t sc, const char *container, const char *schema)
 		}
 		s_handle->headerfile = fopen_perm(s_handle->headerfilename, _mode, LDMSD_DEFAULT_FILE_PERM);
 		if (!s_handle->headerfile) {
-			ERR_LOG("Error: Cannot open headerfile '%s', errno: %d\n", s_handle->headerfilename, errno);
+			ERR_LOG(sc->cps.mylog, "Error: Cannot open headerfile '%s', errno: %d\n", s_handle->headerfilename, errno);
 			goto err_8;
 		}
-		ch_output(s_handle->headerfile, s_handle->headerfilename, CSHC(s_handle), &PG);
+		ch_output(s_handle->headerfile, s_handle->headerfilename, CSHC(s_handle), &sc->cps);
 	} else {
 		s_handle->headerfile = s_handle->file;
 	}
@@ -1975,7 +1981,7 @@ csv_store_handle_get(store_csv_t sc, const char *container, const char *schema)
 				s_handle->path);
 		}
 		if (len < 0) {
-			ERR_LOG("Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
+			ERR_LOG(sc->cps.mylog, "Not enough memory (%s:%s():%d)", __FILE__, __func__, __LINE__);
 			goto err_9;
 		}
 	}
@@ -2022,7 +2028,7 @@ csv_row_schema_get(ldmsd_plug_handle_t handle, ldmsd_strgp_t strgp,
 		return rrbn;
 	rrbn = calloc(1, sizeof(*rrbn));
 	if (!rrbn) {
-		ERR_LOG("Out of memory: %s:%s():%d\n", __FILE__, __func__, __LINE__);
+		ERR_LOG(sc->cps.mylog, "Out of memory: %s:%s():%d\n", __FILE__, __func__, __LINE__);
 		goto err_0;
 	}
 	rbn_init(&rrbn->rbn, &rrbn->key);
@@ -2227,7 +2233,7 @@ static int store_col(ldms_set_t set, struct csv_store_handle *s_handle,
 
 	col_fn = col->type > LDMS_V_LAST ? NULL : __store_col_fn_tbl[col->type];
 	if (!col_fn) {
-		ERR_LOG("Unsupported type %d: %s\n", col->type, ldms_metric_type_to_str(col->type));
+		ERR_LOG(s_handle->sc->cps.mylog, "Unsupported type %d: %s\n", col->type, ldms_metric_type_to_str(col->type));
 		return EINVAL;
 	}
 
@@ -2253,7 +2259,7 @@ static int store_col(ldms_set_t set, struct csv_store_handle *s_handle,
 			len = col_fn(&ci);
 			if (len < 0) {
 				rc = errno;
-				ERR_LOG("Error %d writing to '%s'\n", errno, s_handle->filename);
+				ERR_LOG(s_handle->sc->cps.mylog, "Error %d writing to '%s'\n", errno, s_handle->filename);
 			} else {
 				s_handle->byte_count += len;
 			}
@@ -2268,7 +2274,7 @@ static int store_col(ldms_set_t set, struct csv_store_handle *s_handle,
 		len = col_fn(&ci);
 		if (len < 0) {
 			rc = errno;
-			ERR_LOG("Error %d writing to '%s'\n", errno, s_handle->filename);
+			ERR_LOG(s_handle->sc->cps.mylog, "Error %d writing to '%s'\n", errno, s_handle->filename);
 		} else {
 			s_handle->byte_count += len;
 		}
@@ -2294,7 +2300,7 @@ store_row(ldmsd_strgp_t strgp, ldms_set_t set, struct csv_store_handle *s_handle
 	case FIRST_PRINT_HEADER:
 		rc = print_header_from_row(s_handle, set, row);
 		if (rc){
-			ovis_log(mylog, OVIS_LERROR, "%s cannot print header: %d. Not storing\n",
+			ovis_log(s_handle->sc->cps.mylog, OVIS_LERROR, "%s cannot print header: %d. Not storing\n",
 			       s_handle->store_key, rc);
 			s_handle->printheader = BAD_HEADER;
 			/* FIXME: will returning an error stop the store? */
@@ -2355,7 +2361,7 @@ commit_rows(ldmsd_plug_handle_t handle, ldmsd_strgp_t strgp, ldms_set_t set,
 	}
 
 	if (rs_handle->type != CSV_ROW_STORE_HANDLE) {
-		ERR_LOG("Invalid handle type\n");
+		ERR_LOG(ldmsd_plug_log_get(handle), "Invalid handle type\n");
 		assert(0 == "Invalid handle type");
 		return EINVAL;
 	}
@@ -2391,7 +2397,8 @@ static int constructor(ldmsd_plug_handle_t handle)
                          "Failed to allocate context in plugin store_csv: %d", errno);
                 return ENOMEM;
         }
-	mylog = ldmsd_plug_log_get(handle);
+	sc->cps.pname = PNAME;
+	sc->cps.mylog = ldmsd_plug_log_get(handle);
         ldmsd_plug_ctxt_set(handle, sc);
 
         return 0;
@@ -2430,15 +2437,3 @@ struct ldmsd_store ldmsd_plugin_interface = {
 	.close       = close_store,
 	.commit      = commit_rows,
 };
-
-static void __attribute__ ((constructor)) store_csv_init();
-static void store_csv_init()
-{
-	LIB_CTOR_COMMON(PG);
-}
-
-static void __attribute__ ((destructor)) store_csv_fini(void);
-static void store_csv_fini()
-{
-	LIB_DTOR_COMMON(PG);
-}
