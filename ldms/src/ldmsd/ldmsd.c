@@ -2507,14 +2507,22 @@ int main(int argc, char *argv[])
 
 	is_ldmsd_initialized = 1;
 
-	/* Start listening on ports */
+	/*
+	 * Start listening on ports. Nothing else runs yet, but take the tree
+	 * lock for iteration like everywhere else.
+	 */
 	ldmsd_listen_t listen;
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_LISTEN);
 	for (listen = (ldmsd_listen_t)ldmsd_cfgobj_first(LDMSD_CFGOBJ_LISTEN);
 		listen; listen = (ldmsd_listen_t)ldmsd_cfgobj_next(&listen->obj)) {
 		ret = ldmsd_listen_start(listen);
-		if (ret)
+		if (ret) {
+			ldmsd_cfgobj_put(&listen->obj, "iter");
+			ldmsd_cfg_unlock(LDMSD_CFGOBJ_LISTEN);
 			cleanup(7, "error listening on transport");
+		}
 	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_LISTEN);
 
 	/* Process configuration files */
 	int has_config_file = 0;
@@ -2585,7 +2593,11 @@ int main(int argc, char *argv[])
 
 	/* Check for at least a listening port */
 	struct ldmsd_listen *_listen;
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_LISTEN);
 	_listen = (ldmsd_listen_t) ldmsd_cfgobj_first(LDMSD_CFGOBJ_LISTEN);
+	if (_listen)
+		ldmsd_cfgobj_put(&_listen->obj, "iter");
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_LISTEN);
 	if (!_listen && !has_config_file) {
 		ovis_log(NULL, OVIS_LCRITICAL,
 			"A config file (-c) or listening port (-x) is required."
