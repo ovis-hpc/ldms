@@ -242,24 +242,29 @@ int ldmsd_myname_set(const char *name)
 	return 0;
 }
 
+/*
+ * inband_cfg_mask is read by the I/O threads that handle config requests
+ * while the main thread (start-up) and failover change it, so access it
+ * atomically.
+ */
 mode_t ldmsd_inband_cfg_mask_get()
 {
-	return inband_cfg_mask;
+	return __atomic_load_n(&inband_cfg_mask, __ATOMIC_ACQUIRE);
 }
 
 void ldmsd_inband_cfg_mask_set(mode_t mask)
 {
-	inband_cfg_mask = mask;
+	__atomic_store_n(&inband_cfg_mask, mask, __ATOMIC_RELEASE);
 }
 
 void ldmsd_inband_cfg_mask_add(mode_t mask)
 {
-	inband_cfg_mask |= mask;
+	__atomic_fetch_or(&inband_cfg_mask, mask, __ATOMIC_ACQ_REL);
 }
 
 void ldmsd_inband_cfg_mask_rm(mode_t mask)
 {
-	inband_cfg_mask &= ~mask;
+	__atomic_fetch_and(&inband_cfg_mask, ~mask, __ATOMIC_ACQ_REL);
 }
 
 extern void ldmsd_strgp_close();

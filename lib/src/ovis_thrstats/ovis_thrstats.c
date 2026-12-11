@@ -179,18 +179,24 @@ void ovis_thrstats_wait_end(ovis_thrstats_t stats) {
 	pthread_rwlock_unlock(&stats->rwlock);
 }
 
+/*
+ * The owning thread sets app_ctxt once, while other threads may read it
+ * at any time to report statistics. Publish it with a release store so
+ * that a reader that sees the pointer also sees the initialized context,
+ * and set app_reset_fn first so that it is valid whenever app_ctxt is.
+ */
 int ovis_thrstats_app_ctxt_set(ovis_thrstats_t stats, void *ctxt, ovis_thrstats_app_reset_fn reset_fn)
 {
-	if (stats->app_ctxt)
+	if (__atomic_load_n(&stats->app_ctxt, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	stats->app_ctxt = ctxt;
 	stats->app_reset_fn = reset_fn;
+	__atomic_store_n(&stats->app_ctxt, ctxt, __ATOMIC_RELEASE);
 	return 0;
 }
 
 void *ovis_thrstats_app_ctxt_get(ovis_thrstats_t stats)
 {
-	return stats->app_ctxt;
+	return __atomic_load_n(&stats->app_ctxt, __ATOMIC_ACQUIRE);
 }
 
 static void __buckets_get_usage(int is_idling, uint64_t interval_us,
@@ -318,7 +324,7 @@ struct ovis_thrstats_result *ovis_thrstats_result_get(ovis_thrstats_t stats,
 		res->name = NULL;
 	res->thread_id = stats->thread_id;
 	res->tid = stats->tid;
-	res->app_ctxt = stats->app_ctxt;
+	res->app_ctxt = ovis_thrstats_app_ctxt_get(stats);
 
 	pthread_rwlock_rdlock(&stats->rwlock);
 	res->idle_tot = stats->wait_tot;
