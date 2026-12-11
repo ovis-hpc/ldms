@@ -7371,6 +7371,7 @@ static char *__xprt_stats_as_json(size_t *json_sz, int level)
 	struct ldms_xprt_stats_result *res = NULL;
 	struct ldms_xprt_stats_s *rent, *ep_res;
 	ldms_xprt_op_histogram_t op_hist = NULL;
+	jbuf_t jbuf = NULL;
 	int i;
 
 
@@ -7529,11 +7530,12 @@ static char *__xprt_stats_as_json(size_t *json_sz, int level)
 		if (jdoc && op_hist) {
 			json_entity_t hist_dict = ovis_histogram2dict(jdoc, &op_hist[op_e].hist);
 			if (hist_dict) {
-				jbuf_t jbuf = json_entity_dump(NULL, hist_dict);
+				jbuf = json_entity_dump(NULL, hist_dict);
 				json_doc_free(jdoc);
 				if (jbuf) {
 					__APPEND("    \"hist\": %s\n", jbuf->buf);
 					jbuf_free(jbuf);
+					jbuf = NULL;
 				} else {
 					__APPEND("    \"hist\": null\n");
 				}
@@ -7558,6 +7560,9 @@ static char *__xprt_stats_as_json(size_t *json_sz, int level)
 	ldms_xprt_histogram_free(op_hist);
 	return buff;
 __APPEND_ERR:
+	if (jbuf)
+		jbuf_free(jbuf);
+	free(buff);
 	if (res)
 		ldms_xprt_stats_result_free(res);
 	if (op_hist)
