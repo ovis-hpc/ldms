@@ -77,6 +77,13 @@ void ldmsd_updtr___del(ldmsd_cfgobj_t obj)
 		LIST_REMOVE(match, entry);
 		free(match);
 	}
+	while (!LIST_EMPTY(&updtr->prdcr_filter)) {
+		match = LIST_FIRST(&updtr->prdcr_filter);
+		free(match->regex_str);
+		regfree(&match->regex);
+		LIST_REMOVE(match, entry);
+		free(match);
+	}
 	struct rbn *rbn;
 	ldmsd_prdcr_ref_t prdcr_ref;
 	while (!rbt_empty(&updtr->prdcr_tree)) {
@@ -85,6 +92,7 @@ void ldmsd_updtr___del(ldmsd_cfgobj_t obj)
 		prdcr_ref = container_of(rbn, struct ldmsd_prdcr_ref, rbn);
 		prdcr_ref_free(prdcr_ref);
 	}
+	ovis_histogram_destroy(&updtr->hist);
 	ldmsd_cfgobj___del(obj);
 }
 
@@ -1017,10 +1025,12 @@ ldmsd_updtr_new_with_auth(const char *name, char *interval_str, char *offset_str
 	if (!updtr)
 		return NULL;
 
-	/* ldmsd_updtr___del() walks these, so initialize them first. */
+	/* ldmsd_updtr___del() walks/destroys these, so initialize them first. */
 	rbt_init(&updtr->prdcr_tree, prdcr_ref_cmp);
 	LIST_INIT(&updtr->match_list);
+	LIST_INIT(&updtr->prdcr_filter);
 	rbt_init(&updtr->task_tree, ldmsd_updtr_schedule_cmp);
+	ovis_histogram_init(&updtr->hist, 0, 0, OVIS_HISTOGRAM_SCALE_LINEAR); /* Use the default number of warmup samples and number of bins */
 	updtr->state = LDMSD_UPDTR_STATE_STOPPED;
 	updtr->default_task.is_default = 1;
 	updtr->is_auto_task = is_auto_task;
@@ -1046,7 +1056,6 @@ ldmsd_updtr_new_with_auth(const char *name, char *interval_str, char *offset_str
 	updtr_task_init(&updtr->tree_mgmt_task, updtr, 1, UPDTR_TREE_MGMT_TASK_INTRVL,
 							LDMSD_UPDT_HINT_OFFSET_NONE);
 	updtr->push_flags = push_flags;
-	ovis_histogram_init(&updtr->hist, 0, 0, OVIS_HISTOGRAM_SCALE_LINEAR); /* Use the default number of warmup samples and number of bins */
 	/* See ldmsd_prdcr_new_with_auth(). */
 	ldmsd_updtr_get(updtr, "create");
 	ldmsd_cfgobj_unlock(&updtr->obj);
