@@ -391,6 +391,7 @@ OPTION_DEFAULT_ENABLE([hello_ldms_msg], [ENABLE_HELLO_LDMS_MSG])
 OPTION_DEFAULT_ENABLE([blob_stream], [ENABLE_BLOB_STREAM])
 OPTION_DEFAULT_ENABLE([blob_msg], [ENABLE_BLOB_MSG])
 OPTION_DEFAULT_ENABLE([perfevent], [ENABLE_PERFEVENT])
+OPTION_DEFAULT_ENABLE([linux_perf], [ENABLE_LINUX_PERF])
 OPTION_DEFAULT_DISABLE([mpi_sampler], [ENABLE_MPI_SAMPLER])
 OPTION_DEFAULT_DISABLE([mpi_noprofile], [ENABLE_MPI_NOPROFILE])
 if test -z "$ENABLE_MPI_SAMPLER_TRUE" ; then
@@ -727,6 +728,12 @@ OPTION_DEFAULT_ENABLE([spank_subscriber], [ENABLE_SPANK_SUBSCRIBER], [Builds sam
 
 AC_CHECK_HEADER([linux/netlink.h], [have_netlink=yes], [have_netlink=no])
 AM_CONDITIONAL([HAVE_NETLINK], [test "x$have_netlink" = xyes])
+
+AC_CHECK_HEADER([linux/perf_event.h], [have_perf_event_h=yes], [have_perf_event_h=no])
+AM_CONDITIONAL([HAVE_PERF_EVENT_H], [test "x$have_perf_event_h" = xyes])
+if test -z "$ENABLE_LINUX_PERF_TRUE" && test "x$have_perf_event_h" != xyes; then
+	AC_MSG_WARN([linux/perf_event.h not found; linux_perf sampler will not be built])
+fi
 
 if test -z "$ENABLE_SOS_TRUE"; then
 	CHECK_SOS=1
@@ -1159,6 +1166,7 @@ ldms/src/sampler/ibnet/Makefile
 ldms/src/sampler/sysclassib/Makefile
 ldms/src/sampler/opa2/Makefile
 ldms/src/sampler/perfevent/Makefile
+ldms/src/sampler/linux_perf/Makefile
 ldms/src/sampler/procnet/Makefile
 ldms/src/sampler/procnfs/Makefile
 ldms/src/sampler/procnetdev/Makefile
