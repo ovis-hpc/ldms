@@ -30,10 +30,11 @@ void ovis_thrstats_reset(ovis_thrstats_t stats, struct timespec *now) {
 	memset(stats->active_bucket, 0,
 	       sizeof(*stats->active_bucket) * stats->bucket_cnt);
 	stats->curr_idx = 0;
-	pthread_rwlock_unlock(&stats->rwlock);
-	if (stats->app_reset_fn) {
+	if (stats->app_ctxt && stats->app_reset_fn) {
 		stats->app_reset_fn(stats->app_ctxt, now);
 	}
+	pthread_rwlock_unlock(&stats->rwlock);
+
 }
 
 void ovis_thrstats_thread_id_set(ovis_thrstats_t stats)
@@ -62,6 +63,8 @@ int ovis_thrstats_init(ovis_thrstats_t stats, const char *name) {
 
 void ovis_thrstats_cleanup(ovis_thrstats_t stats)
 {
+	if (stats->app_ctxt && stats->app_free_fn)
+		stats->app_free_fn(stats->app_ctxt);
 	if (stats->name)
 		free(stats->name);
 	pthread_rwlock_destroy(&stats->rwlock);
@@ -179,13 +182,17 @@ void ovis_thrstats_wait_end(ovis_thrstats_t stats) {
 	pthread_rwlock_unlock(&stats->rwlock);
 }
 
-int ovis_thrstats_app_ctxt_set(ovis_thrstats_t stats, void *ctxt, ovis_thrstats_app_reset_fn reset_fn)
+int ovis_thrstats_app_ctxt_set(ovis_thrstats_t stats, void *ctxt,
+			       ovis_thrstats_app_reset_fn reset_fn,
+			       ovis_thrstats_app_free_fn free_fn)
 {
+	int rc = 0;
 	if (stats->app_ctxt)
 		return EBUSY;
 	stats->app_ctxt = ctxt;
 	stats->app_reset_fn = reset_fn;
-	return 0;
+	stats->app_free_fn = free_fn;
+	return rc;
 }
 
 void *ovis_thrstats_app_ctxt_get(ovis_thrstats_t stats)

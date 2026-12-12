@@ -3681,6 +3681,13 @@ void __rail_zap_handle_conn_req(zap_ep_t zep, zap_event_t ev);
 void __rail_cb(ldms_t x, ldms_xprt_event_t e, void *cb_arg);
 void __rail_ep_limit(ldms_t x, void *msg, int msg_len);
 
+/*
+ * ldms_thrstat is meant for the lifetime of a Zap I/O thread to track the
+ * time ldms_xprt spends on each type of its operation on that thread. It is
+ * created once and shared by all endpoints on the thread. ldms neither
+ * replaces nor frees it. Zap frees it with \c zap_thrstats when IO thread is
+ * destroyed in \c zap_term() called by \c ldms_xprt_term(), not when a connection closes.
+ */
 void __thrstats_reset(void *ctxt, struct timespec *reset_ts)
 {
 	int i;
@@ -3696,7 +3703,6 @@ struct ldms_thrstat *__thrstats_get(zap_ep_t zep)
 	int rc;
 
 	thrstat = zap_thrstat_ctxt_get(zep);
-
 	if (thrstat)
 		return thrstat;
 
@@ -3705,7 +3711,7 @@ struct ldms_thrstat *__thrstats_get(zap_ep_t zep)
 		ovis_log(xlog, OVIS_LCRIT, "Memory allocation failure.\n");
 		return NULL;
 	}
-	rc = zap_thrstat_ctxt_set(zep, thrstat, __thrstats_reset);
+	rc = zap_thrstat_ctxt_set(zep, thrstat, __thrstats_reset, free);
 	if (rc) {
 		ovis_log(xlog, OVIS_LCRIT,
 			 "Cannot set thread stats %p to Zap "
