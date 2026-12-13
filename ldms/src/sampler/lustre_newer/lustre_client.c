@@ -171,7 +171,7 @@ static void llite_destroy(struct lustre_target *llite, void *arg)
 /* Different versions of Lustre put the llite client stats in different place.
    Returns a pointer to a path, or NULL if no llite directory found anywhere.
  */
-static const char *const find_llite_path(lc_context_t ctxt)
+static const char *find_llite_path(lc_context_t ctxt)
 {
         static const char *previously_found_path = NULL;
         struct stat sb;
