@@ -733,33 +733,45 @@ OPTION_DEFAULT_ENABLE([spank_subscriber], [ENABLE_SPANK_SUBSCRIBER], [Builds sam
 AC_CHECK_HEADER([linux/netlink.h], [have_netlink=yes], [have_netlink=no])
 AM_CONDITIONAL([HAVE_NETLINK], [test "x$have_netlink" = xyes])
 
-if test -n "$REQUIRE_SOS"; then
+dnl Always look for sos, so that its availability is known, but only treat
+dnl a missing sos as an error when an enabled feature requires it
+dnl (REQUIRE_SOS is set). Use --without-sos to skip the check entirely.
+SOS_REQUIRED_BY="--enable-sos, --enable-kokkos, --enable-darshan, --enable-proc-streams, or --enable-store-app"
+have_sos=no
+if test "x$WITH_SOS" = "xno"; then
+	if test -n "$REQUIRE_SOS"; then
+		AC_MSG_ERROR([--without-sos conflicts with an enabled option that requires sos ($SOS_REQUIRED_BY)])
+	fi
+elif test "x$WITH_SOS" = "xbuild" -a "x$enable_sos" = "xyes"; then
 	dnl WITH_SOS defaults to "build" when --with-sos is not given, but
 	dnl OPTION_WITH_OR_BUILD only sets up an in-tree staged sos when
 	dnl --enable-sos is also given. In every other case (e.g. only
 	dnl --enable-kokkos), sos must be found via --with-sos or the default
-	dnl system paths, so it has to be checked here.
-	if test "x$WITH_SOS" != "xbuild" -o "x$enable_sos" != "xyes"; then
-		OCFLAGS=$CFLAGS
-		OCPPFLAGS=$CPPFLAGS
-		CFLAGS=$SOS_INCDIR_FLAG
-		CPPFLAGS="$CPPFLAGS $SOS_INCDIR_FLAG"
-		AC_CHECK_HEADERS(sos/sos.h,
-			[],
-			[AC_MSG_FAILURE([sos/sos.h not found: required by --enable-sos, --enable-kokkos, --enable-darshan, --enable-proc-streams, or --enable-store-app. Use --with-sos=<prefix> if sos is not installed in a default location.])]
-		)
-		AC_CHECK_LIB( sos, sos_container_open,
-			[],
-			[AC_MSG_FAILURE([libsos not found: required by --enable-sos, --enable-kokkos, --enable-darshan, --enable-proc-streams, or --enable-store-app. Use --with-sos=<prefix> if sos is not installed in a default location.])],
-			[ $SOS_LIB64DIR_FLAG $SOS_LIBDIR_FLAG ]
-		)
-		CFLAGS=$OCFLAGS
-		CPPFLAGS=$OCPPFLAGS
-		LIBS=""
-	else
-		AC_MSG_NOTICE([Using staged ovis-sos $SOS_LIB64DIR_FLAG $SOS_LIBDIR_FLAG])
+	dnl system paths, so it is checked in the else branch.
+	AC_MSG_NOTICE([Using staged ovis-sos $SOS_LIB64DIR_FLAG $SOS_LIBDIR_FLAG])
+	have_sos=yes
+else
+	OCFLAGS=$CFLAGS
+	OCPPFLAGS=$CPPFLAGS
+	OLIBS=$LIBS
+	CFLAGS=$SOS_INCDIR_FLAG
+	CPPFLAGS="$CPPFLAGS $SOS_INCDIR_FLAG"
+	AC_CHECK_HEADER([sos/sos.h],
+		[AC_CHECK_LIB([sos], [sos_container_open],
+			[have_sos=yes],
+			[sos_missing="libsos"],
+			[$SOS_LIB64DIR_FLAG $SOS_LIBDIR_FLAG])],
+		[sos_missing="sos/sos.h"])
+	CFLAGS=$OCFLAGS
+	CPPFLAGS=$OCPPFLAGS
+	LIBS=$OLIBS
+	if test "x$have_sos" != "xyes" -a -n "$REQUIRE_SOS"; then
+		AC_MSG_FAILURE([$sos_missing not found: required by $SOS_REQUIRED_BY. Use --with-sos=<prefix> if sos is not installed in a default location.])
 	fi
 fi
+AC_MSG_CHECKING([whether sos is available])
+AC_MSG_RESULT([$have_sos])
+AM_CONDITIONAL([HAVE_SOS], [test "x$have_sos" = "xyes"])
 if test -n "$SOS_LIB64DIR"; then
 	soslibdir="$SOS_LIB64DIR"
 	plugins_rpath="$plugins_rpath:$SOS_LIB64DIR"
