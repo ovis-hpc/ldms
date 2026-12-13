@@ -349,11 +349,8 @@ class LdmsdCmdParser(Cmd.Cmd):
         Parse commands from the file at path as if they were entered
         on the console.
         """
-        script = open(path, 'r', encoding = 'utf-8')
-        self.read_none_tty(script)
-        for cmd in script:
-            self.onecmd(cmd)
-        script.close()
+        with open(path, 'r', encoding = 'utf-8') as script:
+            self.read_none_tty(script)
 
     def do_script(self, arg):
         """
