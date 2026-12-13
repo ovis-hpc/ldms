@@ -857,6 +857,22 @@ AS_IF([test "x$want_python" != xno], [
 ])
 AM_CONDITIONAL([ENABLE_PYTHON], [test "$python_found" = true -a "$cython_found" = true])
 
+dnl automake <= 1.16.1 installs a py-compile helper that always imports
+dnl the "imp" module, which was removed in Python 3.12. automake 1.16.2
+dnl uses importlib with Python 3 (and imp only with Python 2), and 1.17
+dnl drops imp entirely. If the py-compile in our aux dir always imports
+dnl imp, byte-compile with util/py-compile instead.
+dnl This checks the file itself rather than the automake version, because
+dnl a release tarball contains whatever py-compile the person running
+dnl autogen.sh had.
+AC_MSG_CHECKING([whether $ac_aux_dir/py-compile works with Python >= 3.12])
+AS_IF([grep -E '^import( |.*[[ ,]])imp( |,|$)' "$ac_aux_dir/py-compile" >/dev/null 2>&1],
+	[AC_MSG_RESULT([no, using util/py-compile])
+	 LDMS_PY_COMPILE='$(top_srcdir)/util/py-compile'],
+	[AC_MSG_RESULT([yes])
+	 LDMS_PY_COMPILE='$(top_srcdir)/config/py-compile'])
+AC_SUBST([LDMS_PY_COMPILE])
+
 OPTION_WITH_PORT([LDMSD],[411])
 
 dnl if cray_sampler set some other variables

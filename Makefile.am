@@ -8,6 +8,7 @@ ACLOCAL_AMFLAGS = -I m4
 #
 EXTRA_DIST= \
 autogen.sh \
+util/py-compile \
 m4/Ovis-top.m4 \
 m4/gnulib-cache.m4 \
 SHA.txt \
