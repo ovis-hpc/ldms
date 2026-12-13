@@ -58,7 +58,6 @@ static char *llite_stats_uint64_t_entries[] = {
         NULL
 };
 
-
 /* the following get added to the schema if extra215 config option is present. */
 static const char *extra215_llite_stats_uint64_t_entries[] = {
         "read",
@@ -100,7 +99,7 @@ int llite_general_schema_init(lc_context_t ctxt)
         int rc;
         int i;
 
-        ovis_log(ctxt->log, OVIS_LDEBUG, "llite_general_schema_init()\n");
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "llite_general_schema_init()\n");
 	char schema_name[LDMS_SCHEMA_NAME_MAX];
 	if (ctxt->schema_extras)
 		sprintf(schema_name,"lustre_client_%d", ctxt->schema_extras);
@@ -108,13 +107,13 @@ int llite_general_schema_init(lc_context_t ctxt)
 		sprintf(schema_name,"lustre_client");
         sch = ldms_schema_new(schema_name);
         if (sch == NULL) {
-		ovis_log(ctxt->log, OVIS_LERROR, "lustre_llite_general schema new failed"
+		ovis_log(ctxt->base.log, OVIS_LERROR, "lustre_llite_general schema new failed"
 			" (out of memory)\n");
                 goto err1;
 	}
 	const char *field;
 	field = "component_id";
-	rc = comp_id_helper_schema_add(sch, &ctxt->cid);
+	rc = comp_id_helper_schema_add(sch, &ctxt->base.cid);
 	if (rc) {
 		rc = -rc;
 		goto err2;
@@ -165,7 +164,7 @@ int llite_general_schema_init(lc_context_t ctxt)
 
         return 0;
 err2:
-	ovis_log(ctxt->log, OVIS_LERROR, "lustre_llite_general schema creation failed to add %s. (%s)\n",
+	ovis_log(ctxt->base.log, OVIS_LERROR, "lustre_llite_general schema creation failed to add %s. (%s)\n",
 		field, STRERROR(-rc));
         ldms_schema_delete(sch);
 err1:
@@ -174,7 +173,7 @@ err1:
 
 void llite_general_schema_fini(lc_context_t ctxt)
 {
-        ovis_log(ctxt->log, OVIS_LDEBUG, "llite_general_schema_fini()\n");
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "llite_general_schema_fini()\n");
         if (llite_general_schema != NULL) {
                 ldms_schema_delete(llite_general_schema);
                 llite_general_schema = NULL;
@@ -183,10 +182,7 @@ void llite_general_schema_fini(lc_context_t ctxt)
 
 void llite_general_destroy(lc_context_t ctxt, ldms_set_t set)
 {
-        ldmsd_set_deregister(ldms_set_instance_name_get(set),
-			     ctxt->cfg_name);
-        ldms_set_unpublish(set);
-        ldms_set_delete(set);
+        lustre_set_destroy(set, ctxt->base.cfg_name);
 }
 
 /* must be schema created by llite_general_schema_create() */
@@ -198,23 +194,23 @@ ldms_set_t llite_general_create(lc_context_t ctxt,
         int index;
         char instance_name[LDMS_PRODUCER_NAME_MAX+64];
 
-        ovis_log(ctxt->log, OVIS_LDEBUG, "llite_general_create()\n");
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "llite_general_create()\n");
         snprintf(instance_name, sizeof(instance_name), "%s/%s",
-                 ctxt->producer_name, llite_name);
+                 ctxt->base.producer_name, llite_name);
         set = ldms_set_new(instance_name, llite_general_schema);
 	if (!set) {
 		errno = ENOMEM;
 		return NULL;
 	}
-        ldms_set_producer_name_set(set, ctxt->producer_name);
+        ldms_set_producer_name_set(set, ctxt->base.producer_name);
 	base_auth_set(&ctxt->auth, set);
         index = ldms_metric_by_name(set, "fs_name");
         ldms_metric_array_set_str(set, index, fs_name);
         index = ldms_metric_by_name(set, "llite");
         ldms_metric_array_set_str(set, index, llite_name);
-	comp_id_helper_metric_update(set, &ctxt->cid);
+	comp_id_helper_metric_update(set, &ctxt->base.cid);
         ldms_set_publish(set);
-        ldmsd_set_register(set, ctxt->cfg_name);
+        ldmsd_set_register(set, ctxt->base.cfg_name);
         return set;
 }
 
@@ -222,10 +218,10 @@ void llite_general_sample(lc_context_t ctxt,
 			  const char *llite_name, const char *stats_path,
                           ldms_set_t general_metric_set)
 {
-        ovis_log(ctxt->log, OVIS_LDEBUG, "llite_general_sample() %s\n",
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "llite_general_sample() %s\n",
                llite_name);
         ldms_transaction_begin(general_metric_set);
 	jobid_helper_metric_update(general_metric_set);
-        lustre_stats_file_sample(stats_path, general_metric_set, ctxt->log);
+        lustre_stats_file_sample(stats_path, general_metric_set, ctxt->base.log);
         ldms_transaction_end(general_metric_set);
 }

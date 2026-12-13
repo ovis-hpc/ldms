@@ -40,18 +40,13 @@ struct ost_data {
         struct rbt job_stats; /* key is jobid */
 };
 
-static int string_comparator(void *a, const void *b)
-{
-        return strcmp((char *)a, (char *)b);
-}
-
 static struct ost_data *ost_create(lo_context_t ctxt, const char *ost_name, const char *basedir)
 {
         struct ost_data *ost;
         char path_tmp[PATH_MAX]; /* TODO: move large stack allocation to heap */
         char *state;
 
-        ovis_log(ctxt->log, OVIS_LDEBUG, "ost_create() %s from %s\n",
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "ost_create() %s from %s\n",
                ost_name, basedir);
         ost = calloc(1, sizeof(*ost));
         if (ost == NULL)
@@ -75,7 +70,7 @@ static struct ost_data *ost_create(lo_context_t ctxt, const char *ost_name, cons
         if (ost->fs_name == NULL)
                 goto out6;
         if (strtok_r(ost->fs_name, "-", &state) == NULL) {
-                ovis_log(ctxt->log, OVIS_LWARNING, "unable to parse filesystem name from \"%s\"\n",
+                ovis_log(ctxt->base.log, OVIS_LWARNING, "unable to parse filesystem name from \"%s\"\n",
                        ost->fs_name);
                 goto out7;
         }
@@ -86,9 +81,9 @@ static struct ost_data *ost_create(lo_context_t ctxt, const char *ost_name, cons
 	}
         ost->osd_path = lustre_osd_dir_find(possible_osd_base_paths,
 					    ost->name,
-					    ctxt->log);
+					    ctxt->base.log);
         rbn_init(&ost->ost_tree_node, ost->name);
-        rbt_init(&ost->job_stats, string_comparator);
+        rbt_init(&ost->job_stats, lustre_string_comparator);
 
         return ost;
 out7:
@@ -109,7 +104,7 @@ out1:
 
 static void ost_destroy(lo_context_t ctxt, struct ost_data *ost)
 {
-        ovis_log(ctxt->log, OVIS_LDEBUG, "ost_destroy() %s\n", ost->name);
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "ost_destroy() %s\n", ost->name);
 	if (ctxt->general_stats_enabled) {
 		ost_general_destroy(ctxt, ost->general_metric_set);
 	}
@@ -148,7 +143,7 @@ static void osts_refresh(lo_context_t ctxt)
         DIR *dir;
         struct rbt new_ost_tree;
 
-        rbt_init(&new_ost_tree, string_comparator);
+        rbt_init(&new_ost_tree, lustre_string_comparator);
 
         /* Make sure we have ost_data objects in the new_ost_tree for
            each currently existing directory.  We can find the objects
@@ -158,7 +153,7 @@ static void osts_refresh(lo_context_t ctxt)
 
         dir = opendir(OBDFILTER_PATH);
         if (dir == NULL) {
-                ovis_log(ctxt->log, OVIS_LDEBUG, "unable to open obdfilter dir %s\n",
+                ovis_log(ctxt->base.log, OVIS_LDEBUG, "unable to open obdfilter dir %s\n",
                        OBDFILTER_PATH);
                 return;
         }
@@ -217,21 +212,12 @@ static int config(ldmsd_plug_handle_t handle,
                   struct attr_value_list *kwl, struct attr_value_list *avl)
 {
 	lo_context_t ctxt = ldmsd_plug_ctxt_get(handle);
+	int rc;
 
-        ovis_log(ctxt->log, OVIS_LDEBUG, "config() called\n");
-	char *ival = av_value(avl, "producer");
-	if (ival) {
-		if (strlen(ival) < sizeof(ctxt->producer_name)) {
-			strncpy(ctxt->producer_name, ival, sizeof(ctxt->producer_name));
-		} else {
-                        ovis_log(ctxt->log, OVIS_LERROR, "config: producer name too long.\n");
-                        return EINVAL;
-		}
-	}
-	if (comp_id_helper_config(avl, &ctxt->cid)) {
-		ovis_log(ctxt->log, OVIS_LERROR, "value of component_id= is invalid.\n");
-		return EINVAL;
-	}
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "config() called\n");
+	rc = lustre_base_config(&ctxt->base, avl);
+	if (rc)
+		return rc;
 	if (av_idx_of(kwl, "general_stats_disable") != -1) {
 		ctxt->general_stats_enabled = false;
 	}
@@ -246,18 +232,18 @@ static int sample(ldmsd_plug_handle_t handle)
 {
 	lo_context_t ctxt = ldmsd_plug_ctxt_get(handle);
 
-	ovis_log(ctxt->log, OVIS_LDEBUG, "sample() called\n");
+	ovis_log(ctxt->base.log, OVIS_LDEBUG, "sample() called\n");
         if (ctxt->general_stats_enabled
 	    && ost_general_schema_is_initialized() < 0) {
                 if (ost_general_schema_init(ctxt) < 0) {
-                        ovis_log(ctxt->log, OVIS_LERROR, "general schema create failed\n");
+                        ovis_log(ctxt->base.log, OVIS_LERROR, "general schema create failed\n");
                         return ENOMEM;
                 }
         }
         if (ctxt->job_stats_enabled
 	    && ost_job_stats_schema_is_initialized() < 0) {
                 if (ost_job_stats_schema_init(ctxt) < 0) {
-                        ovis_log(ctxt->log, OVIS_LERROR, "job stats schema create failed\n");
+                        ovis_log(ctxt->base.log, OVIS_LERROR, "job stats schema create failed\n");
                         return ENOMEM;
                 }
         }
@@ -286,10 +272,11 @@ static int constructor(ldmsd_plug_handle_t handle)
 	}
 	ctxt->general_stats_enabled = true;
 	ctxt->job_stats_enabled = true;
-	ctxt->log = ldmsd_plug_log_get(handle);
-	ctxt->cfg_name = strdup(ldmsd_plug_cfg_name_get(handle));
-	gethostname(ctxt->producer_name, sizeof(ctxt->producer_name));
-	rbt_init(&ctxt->ost_tree, string_comparator);
+	if (lustre_base_init(&ctxt->base, handle)) {
+		free(ctxt);
+		return ENOMEM;
+	}
+	rbt_init(&ctxt->ost_tree, lustre_string_comparator);
 	ldmsd_plug_ctxt_set(handle, ctxt);
 
         return 0;
@@ -299,12 +286,12 @@ static void destructor(ldmsd_plug_handle_t handle)
 {
 	lo_context_t ctxt = ldmsd_plug_ctxt_get(handle);
 
-	ovis_log(ctxt->log, OVIS_LDEBUG, "term() called\n");
+	ovis_log(ctxt->base.log, OVIS_LDEBUG, "term() called\n");
 	osts_destroy(ctxt);
 	ost_general_schema_fini(ctxt);
 	ost_job_stats_schema_fini(ctxt);
 
-	free(ctxt->cfg_name);
+	lustre_base_fini(&ctxt->base);
 	free(ctxt);
 }
 

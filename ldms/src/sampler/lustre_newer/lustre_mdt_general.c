@@ -63,13 +63,13 @@ int mdt_general_schema_init(lm_context_t ctxt)
         int rc;
         int i;
 
-        ovis_log(ctxt->log, OVIS_LDEBUG, "mdt_general_schema_init()\n");
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "mdt_general_schema_init()\n");
         sch = ldms_schema_new("lustre_mdt");
         if (sch == NULL)
                 goto err1;
 	const char *field;
 	field = "component_id";
-	rc = comp_id_helper_schema_add(sch, &ctxt->cid);
+	rc = comp_id_helper_schema_add(sch, &ctxt->base.cid);
 	if (rc) {
 		rc = -rc;
 		goto err2;
@@ -99,17 +99,17 @@ int mdt_general_schema_init(lm_context_t ctxt)
 
         return 0;
 err2:
-	ovis_log(ctxt->log, OVIS_LERROR, "lustre_mdt_general schema creation failed to add %s. (%s)\n",
+	ovis_log(ctxt->base.log, OVIS_LERROR, "lustre_mdt_general schema creation failed to add %s. (%s)\n",
 		field, STRERROR(-rc));
         ldms_schema_delete(sch);
 err1:
-        ovis_log(ctxt->log, OVIS_LERROR, "lustre_mdt_general schema creation failed\n");
+        ovis_log(ctxt->base.log, OVIS_LERROR, "lustre_mdt_general schema creation failed\n");
         return -1;
 }
 
 void mdt_general_schema_fini(lm_context_t ctxt)
 {
-        ovis_log(ctxt->log, OVIS_LDEBUG, "mdt_general_schema_fini()\n");
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "mdt_general_schema_fini()\n");
         if (mdt_general_schema != NULL) {
                 ldms_schema_delete(mdt_general_schema);
                 mdt_general_schema = NULL;
@@ -130,14 +130,10 @@ static void osd_sample(const char *osd_path, ldms_set_t general_metric_set, ovis
          }
 }
 
-
 void mdt_general_destroy(lm_context_t ctxt, ldms_set_t set)
 {
-        ldmsd_set_deregister(ldms_set_instance_name_get(set), ctxt->cfg_name);
-        ldms_set_unpublish(set);
-        ldms_set_delete(set);
+        lustre_set_destroy(set, ctxt->base.cfg_name);
 }
-
 
 /* must be schema created by mdt_general_schema_create() */
 ldms_set_t mdt_general_create(lm_context_t ctxt,
@@ -148,23 +144,23 @@ ldms_set_t mdt_general_create(lm_context_t ctxt,
         int index;
         char instance_name[LDMS_PRODUCER_NAME_MAX+64];
 
-        ovis_log(ctxt->log, OVIS_LDEBUG, "mdt_general_create()\n");
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "mdt_general_create()\n");
         snprintf(instance_name, sizeof(instance_name), "%s/%s",
-                 ctxt->producer_name, mdt_name);
+                 ctxt->base.producer_name, mdt_name);
         set = ldms_set_new(instance_name, mdt_general_schema);
         if (set == NULL) {
-                ovis_log(ctxt->log, OVIS_LERROR, "failed to create set %s: %s\n",
+                ovis_log(ctxt->base.log, OVIS_LERROR, "failed to create set %s: %s\n",
                          instance_name, STRERROR(errno));
                 return NULL;
         }
-        ldms_set_producer_name_set(set, ctxt->producer_name);
+        ldms_set_producer_name_set(set, ctxt->base.producer_name);
         index = ldms_metric_by_name(set, "fs_name");
         ldms_metric_array_set_str(set, index, fs_name);
         index = ldms_metric_by_name(set, "mdt");
         ldms_metric_array_set_str(set, index, mdt_name);
-	comp_id_helper_metric_update(set, &ctxt->cid);
+	comp_id_helper_metric_update(set, &ctxt->base.cid);
         ldms_set_publish(set);
-	ldmsd_set_register(set, ctxt->cfg_name);
+	ldmsd_set_register(set, ctxt->base.cfg_name);
         return set;
 }
 
@@ -172,10 +168,10 @@ void mdt_general_sample(lm_context_t ctxt,
 			const char *mdt_name, const char *stats_path,
                         const char *osd_path, ldms_set_t general_metric_set)
 {
-        ovis_log(ctxt->log, OVIS_LDEBUG, "mdt_general_sample() %s\n",
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "mdt_general_sample() %s\n",
                mdt_name);
         ldms_transaction_begin(general_metric_set);
-        lustre_stats_file_sample(stats_path, general_metric_set, ctxt->log);
-        osd_sample(osd_path, general_metric_set, ctxt->log);
+        lustre_stats_file_sample(stats_path, general_metric_set, ctxt->base.log);
+        osd_sample(osd_path, general_metric_set, ctxt->base.log);
         ldms_transaction_end(general_metric_set);
 }

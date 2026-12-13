@@ -36,18 +36,13 @@ struct llite_data {
         struct rbn llite_tree_node;
 };
 
-static int string_comparator(void *a, const void *b)
-{
-        return strcmp((char *)a, (char *)b);
-}
-
 static struct llite_data *llite_create(lc_context_t ctxt, const char *llite_name, const char *basedir)
 {
         struct llite_data *llite;
         char path_tmp[PATH_MAX];
         char *state;
 
-        ovis_log(ctxt->log, OVIS_LDEBUG, " llite_create() %s from %s\n",
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, " llite_create() %s from %s\n",
                llite_name, basedir);
         llite = calloc(1, sizeof(*llite));
         if (llite == NULL)
@@ -67,7 +62,7 @@ static struct llite_data *llite_create(lc_context_t ctxt, const char *llite_name
         if (llite->fs_name == NULL)
                 goto out5;
         if (strtok_r(llite->fs_name, "-", &state) == NULL) {
-                ovis_log(ctxt->log, OVIS_LWARNING, "unable to parse filesystem name from \"%s\"\n",
+                ovis_log(ctxt->base.log, OVIS_LWARNING, "unable to parse filesystem name from \"%s\"\n",
                        llite->fs_name);
                 goto out6;
         }
@@ -95,7 +90,7 @@ out1:
 
 static void llite_destroy(lc_context_t ctxt, struct llite_data *llite)
 {
-        ovis_log(ctxt->log, OVIS_LDEBUG, "llite_destroy() %s\n", llite->name);
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "llite_destroy() %s\n", llite->name);
         llite_general_destroy(ctxt, llite->general_metric_set);
         free(llite->fs_name);
         free(llite->stats_path);
@@ -128,7 +123,7 @@ static const char *const find_llite_path(lc_context_t ctxt)
         int i;
 	if (ctxt->test_path) {
 		if  (stat(ctxt->test_path, &sb) == -1 || !S_ISDIR(sb.st_mode)) {
-                        ovis_log(ctxt->log, OVIS_LERROR,
+                        ovis_log(ctxt->base.log, OVIS_LERROR,
 				 " find_llite_path() test_path given "
 				 "is not a directory: %s\n", ctxt->test_path);
 			return NULL;
@@ -142,13 +137,13 @@ static const char *const find_llite_path(lc_context_t ctxt)
                 if (previously_found_path != llite_paths[i]) {
                         /* just for logging purposes */
                         previously_found_path = llite_paths[i];
-                        ovis_log(ctxt->log, OVIS_LDEBUG, "find_llite_path() found %s\n",
+                        ovis_log(ctxt->base.log, OVIS_LDEBUG, "find_llite_path() found %s\n",
                                llite_paths[i]);
                 }
                 return llite_paths[i];
         }
 
-        ovis_log(ctxt->log, OVIS_LWARNING, "no llite directories found\n");
+        ovis_log(ctxt->base.log, OVIS_LWARNING, "no llite directories found\n");
         return NULL;
 }
 
@@ -169,7 +164,7 @@ static int llites_refresh(lc_context_t ctxt)
                 return 0;
         }
 
-        rbt_init(&new_llite_tree, string_comparator);
+        rbt_init(&new_llite_tree, lustre_string_comparator);
 
         /* Make sure we have llite_data objects in the new_llite_tree for
            each currently existing directory.  We can find the objects
@@ -179,7 +174,7 @@ static int llites_refresh(lc_context_t ctxt)
         dir = opendir(llite_path);
         if (dir == NULL) {
 		if (!dir_once_log) {
-	                ovis_log(ctxt->log, OVIS_LDEBUG, "unable to open llite dir %s\n",
+	                ovis_log(ctxt->base.log, OVIS_LDEBUG, "unable to open llite dir %s\n",
 	                       llite_path);
 			dir_once_log = 1;
 		}
@@ -240,46 +235,34 @@ static int config(ldmsd_plug_handle_t handle,
 {
 	lc_context_t ctxt = ldmsd_plug_ctxt_get(handle);
 
-        ovis_log(ctxt->log, OVIS_LDEBUG, "config() called\n");
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "config() called\n");
 	ctxt->test_path = av_value(avl, "test_path");
 	if (ctxt->test_path) {
 		ctxt->test_path = strdup(ctxt->test_path);
-		ovis_log(ctxt->log, OVIS_LDEBUG, "test_path=%s\n",ctxt->test_path);
+		ovis_log(ctxt->base.log, OVIS_LDEBUG, "test_path=%s\n",ctxt->test_path);
 	}
 
 	ctxt->schema_extras = 0;
 	char *extra215 = av_value(avl, "extra215");
 	if (extra215) {
 		ctxt->schema_extras |= EXTRA215;
-		ovis_log(ctxt->log, OVIS_LDEBUG, "schema with extra 2.15 enabled\n");
+		ovis_log(ctxt->base.log, OVIS_LDEBUG, "schema with extra 2.15 enabled\n");
 	}
 	char *extratime = av_value(avl, "extratimes");
 	if (extratime) {
 		ctxt->schema_extras |= EXTRATIMES;
-		ovis_log(ctxt->log, OVIS_LDEBUG, "schema with start_time enabled\n");
+		ovis_log(ctxt->base.log, OVIS_LDEBUG, "schema with start_time enabled\n");
 	}
 
-	char *ival = av_value(avl, "producer");
-	if (ival) {
-		if (strlen(ival) < sizeof(ctxt->producer_name)) {
-			strncpy(ctxt->producer_name, ival, sizeof(ctxt->producer_name));
-		} else {
-                        ovis_log(ctxt->log, OVIS_LERROR, "config: producer name too long.\n");
-                        return EINVAL;
-		}
-	}
-	(void)base_auth_parse(avl, &ctxt->auth, ctxt->log);
+	int rc = lustre_base_config(&ctxt->base, avl);
+	if (rc)
+		return rc;
+	(void)base_auth_parse(avl, &ctxt->auth, ctxt->base.log);
 	int jc = jobid_helper_config(avl);
         if (jc) {
-		ovis_log(ctxt->log, OVIS_LERROR, "set name for job_set="
+		ovis_log(ctxt->base.log, OVIS_LERROR, "set name for job_set="
 			" is too long.\n");
 		return jc;
-	}
-	int cc = comp_id_helper_config(avl, &ctxt->cid);
-        if (cc) {
-		ovis_log(ctxt->log, OVIS_LERROR, "value of component_id="
-			" is invalid.\n");
-		return cc;
 	}
         return 0;
 }
@@ -288,10 +271,10 @@ static int sample(ldmsd_plug_handle_t handle)
 {
 	lc_context_t ctxt = ldmsd_plug_ctxt_get(handle);
 
-	ovis_log(ctxt->log, OVIS_LDEBUG, "sample() called\n");
+	ovis_log(ctxt->base.log, OVIS_LDEBUG, "sample() called\n");
         if (llite_general_schema_is_initialized() < 0) {
                 if (llite_general_schema_init(ctxt) < 0) {
-                        ovis_log(ctxt->log, OVIS_LERROR, "general schema create failed\n");
+                        ovis_log(ctxt->base.log, OVIS_LERROR, "general schema create failed\n");
                         return ENOMEM;
                 }
         }
@@ -318,10 +301,11 @@ static int constructor(ldmsd_plug_handle_t handle)
 			 "Failed to allocate context\n");
 		return ENOMEM;
 	}
-	ctxt->log = ldmsd_plug_log_get(handle);
-	ctxt->cfg_name = strdup(ldmsd_plug_cfg_name_get(handle));
-	gethostname(ctxt->producer_name, sizeof(ctxt->producer_name));
-	rbt_init(&ctxt->llite_tree, string_comparator);
+	if (lustre_base_init(&ctxt->base, handle)) {
+		free(ctxt);
+		return ENOMEM;
+	}
+	rbt_init(&ctxt->llite_tree, lustre_string_comparator);
 	ctxt->test_path = NULL;
 	ctxt->schema_extras = 0;
 	ldmsd_plug_ctxt_set(handle, ctxt);
@@ -333,11 +317,11 @@ static void destructor(ldmsd_plug_handle_t handle)
 {
 	lc_context_t ctxt = ldmsd_plug_ctxt_get(handle);
 
-	ovis_log(ctxt->log, OVIS_LDEBUG, "term() called\n");
+	ovis_log(ctxt->base.log, OVIS_LDEBUG, "term() called\n");
 	llites_destroy(ctxt);
 	llite_general_schema_fini(ctxt);
 	free(ctxt->test_path);
-	free(ctxt->cfg_name);
+	lustre_base_fini(&ctxt->base);
 	free(ctxt);
 }
 

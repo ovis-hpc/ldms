@@ -14,7 +14,59 @@
 #include <dirent.h>
 #include <stdint.h>
 #include <inttypes.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
 #include "lustre_shared.h"
+
+int lustre_base_init(struct lustre_base *base, ldmsd_plug_handle_t handle)
+{
+	base->log = ldmsd_plug_log_get(handle);
+	base->cfg_name = strdup(ldmsd_plug_cfg_name_get(handle));
+	if (base->cfg_name == NULL) {
+		ovis_log(base->log, OVIS_LERROR, "out of memory\n");
+		return ENOMEM;
+	}
+	gethostname(base->producer_name, sizeof(base->producer_name));
+	return 0;
+}
+
+void lustre_base_fini(struct lustre_base *base)
+{
+	free(base->cfg_name);
+	base->cfg_name = NULL;
+}
+
+int lustre_base_config(struct lustre_base *base, struct attr_value_list *avl)
+{
+	char *ival;
+
+	ival = av_value(avl, "producer");
+	if (ival) {
+		if (strlen(ival) >= sizeof(base->producer_name)) {
+			ovis_log(base->log, OVIS_LERROR, "config: producer name too long.\n");
+			return EINVAL;
+		}
+		strncpy(base->producer_name, ival, sizeof(base->producer_name));
+	}
+	if (comp_id_helper_config(avl, &base->cid)) {
+		ovis_log(base->log, OVIS_LERROR, "value of component_id= is invalid.\n");
+		return EINVAL;
+	}
+	return 0;
+}
+
+int lustre_string_comparator(void *a, const void *b)
+{
+	return strcmp((char *)a, (char *)b);
+}
+
+void lustre_set_destroy(ldms_set_t set, const char *cfg_name)
+{
+	ldmsd_set_deregister(ldms_set_instance_name_get(set), cfg_name);
+	ldms_set_unpublish(set);
+	ldms_set_delete(set);
+}
 
 /*
  * Find the osd directory that should contain simple stats files such
