@@ -19,6 +19,7 @@
 #include "lustre_general.h"
 #include "lustre_job_stats.h"
 #include "lustre_shared.h"
+#include "lustre_target.h"
 
 #define OBDFILTER_PATH "/proc/fs/lustre/obdfilter"
 
@@ -79,176 +80,66 @@ static struct lustre_job_stats_schema job_stats_schema = {
 	.u64_entries = job_stats_uint64_t_entries,
 };
 
-struct ost_data {
-        char *fs_name;
-        char *name;
-        char *path;
-        char *stats_path;
-        char *job_stats_path;
-        char *osd_path;
-        ldms_set_t general_metric_set; /* a pointer */
-        struct rbn ost_tree_node;
-        struct rbt job_stats; /* key is jobid */
-};
-
-static struct ost_data *ost_create(lo_context_t ctxt, const char *ost_name, const char *basedir)
+static struct lustre_target *ost_create(const char *name, const char *basedir, void *arg)
 {
-        struct ost_data *ost;
-        char path_tmp[PATH_MAX]; /* TODO: move large stack allocation to heap */
-        char *state;
+	lo_context_t ctxt = arg;
+	struct lustre_target *ost;
+	char path_tmp[PATH_MAX];
 
-        ovis_log(ctxt->base.log, OVIS_LDEBUG, "ost_create() %s from %s\n",
-               ost_name, basedir);
-        ost = calloc(1, sizeof(*ost));
-        if (ost == NULL)
-                goto out1;
-        ost->name = strdup(ost_name);
-        if (ost->name == NULL)
-                goto out2;
-        snprintf(path_tmp, PATH_MAX, "%s/%s", basedir, ost_name);
-        ost->path = strdup(path_tmp);
-        if (ost->path == NULL)
-                goto out3;
-        snprintf(path_tmp, PATH_MAX, "%s/stats", ost->path);
-        ost->stats_path = strdup(path_tmp);
-        if (ost->stats_path == NULL)
-                goto out4;
-        snprintf(path_tmp, PATH_MAX, "%s/job_stats", ost->path);
-        ost->job_stats_path = strdup(path_tmp);
-        if (ost->job_stats_path == NULL)
-                goto out5;
-        ost->fs_name = strdup(ost_name);
-        if (ost->fs_name == NULL)
-                goto out6;
-        if (strtok_r(ost->fs_name, "-", &state) == NULL) {
-                ovis_log(ctxt->base.log, OVIS_LWARNING, "unable to parse filesystem name from \"%s\"\n",
-                       ost->fs_name);
-                goto out7;
-        }
+	ost = lustre_target_alloc(&ctxt->base, name, basedir, "stats");
+	if (ost == NULL)
+		return NULL;
+	snprintf(path_tmp, PATH_MAX, "%s/job_stats", ost->path);
+	ost->job_stats_path = strdup(path_tmp);
+	if (ost->job_stats_path == NULL)
+		goto err;
 	if (ctxt->general_stats_enabled) {
 		ost->general_metric_set = lustre_general_create(&general_schema, &ctxt->base,
 								ost->fs_name, ost->name);
 		if (ost->general_metric_set == NULL)
-			goto out7;
+			goto err;
 	}
-        ost->osd_path = lustre_osd_dir_find(possible_osd_base_paths,
+	ost->osd_path = lustre_osd_dir_find(possible_osd_base_paths,
 					    ost->name,
 					    ctxt->base.log);
-        rbn_init(&ost->ost_tree_node, ost->name);
-        rbt_init(&ost->job_stats, lustre_string_comparator);
 
-        return ost;
-out7:
-        free(ost->fs_name);
-out6:
-        free(ost->job_stats_path);
-out5:
-        free(ost->stats_path);
-out4:
-        free(ost->path);
-out3:
-        free(ost->name);
-out2:
-        free(ost);
-out1:
-        return NULL;
+	return ost;
+err:
+	lustre_target_free(ost);
+	return NULL;
 }
 
-static void ost_destroy(lo_context_t ctxt, struct ost_data *ost)
+static void ost_destroy(struct lustre_target *ost, void *arg)
 {
-        ovis_log(ctxt->base.log, OVIS_LDEBUG, "ost_destroy() %s\n", ost->name);
-	if (ctxt->general_stats_enabled) {
+	lo_context_t ctxt = arg;
+
+	ovis_log(ctxt->base.log, OVIS_LDEBUG, "ost_destroy() %s\n", ost->name);
+	if (ost->general_metric_set != NULL)
 		lustre_general_destroy(&ctxt->base, ost->general_metric_set);
-	}
-	if (ctxt->job_stats_enabled) {
-		lustre_job_stats_destroy(&ctxt->base, &ost->job_stats);
-	}
-        free(ost->osd_path);
-        free(ost->fs_name);
-        free(ost->job_stats_path);
-        free(ost->stats_path);
-        free(ost->path);
-        free(ost->name);
-        free(ost);
-}
-
-static void osts_destroy(lo_context_t ctxt)
-{
-        struct rbn *rbn;
-        struct ost_data *ost;
-
-        while (!rbt_empty(&ctxt->ost_tree)) {
-                rbn = rbt_min(&ctxt->ost_tree);
-                ost = container_of(rbn, struct ost_data,
-                                   ost_tree_node);
-                rbt_del(&ctxt->ost_tree, rbn);
-                ost_destroy(ctxt, ost);
-        }
+	lustre_job_stats_destroy(&ctxt->base, &ost->job_stats);
+	lustre_target_free(ost);
 }
 
 /* List subdirectories in OBDFILTER_PATH to get list of
-   OST names.  Create ost_data structures for any OSTS any that we
+   OST names.  Create targets for any OSTs that we
    have not seen, and delete any that we no longer see. */
 static void osts_refresh(lo_context_t ctxt)
 {
-        struct dirent *dirent;
-        DIR *dir;
-        struct rbt new_ost_tree;
-
-        rbt_init(&new_ost_tree, lustre_string_comparator);
-
-        /* Make sure we have ost_data objects in the new_ost_tree for
-           each currently existing directory.  We can find the objects
-           cached in the context ost_tree (in which case we move them
-           from ost_tree to new_ost_tree), or they can be newly allocated
-           here. */
-
-        dir = opendir(OBDFILTER_PATH);
-        if (dir == NULL) {
-                ovis_log(ctxt->base.log, OVIS_LDEBUG, "unable to open obdfilter dir %s\n",
-                       OBDFILTER_PATH);
-                return;
-        }
-        while ((dirent = readdir(dir)) != NULL) {
-                struct rbn *rbn;
-                struct ost_data *ost;
-
-                if (dirent->d_type != DT_DIR ||
-                    strcmp(dirent->d_name, ".") == 0 ||
-                    strcmp(dirent->d_name, "..") == 0)
-                        continue;
-                rbn = rbt_find(&ctxt->ost_tree, dirent->d_name);
-                if (rbn) {
-                        ost = container_of(rbn, struct ost_data,
-                                           ost_tree_node);
-                        rbt_del(&ctxt->ost_tree, &ost->ost_tree_node);
-                } else {
-                        ost = ost_create(ctxt, dirent->d_name, OBDFILTER_PATH);
-                }
-                if (ost == NULL)
-                        continue;
-                rbt_ins(&new_ost_tree, &ost->ost_tree_node);
-        }
-        closedir(dir);
-
-        /* destroy any osts remaining in the context ost_tree since we
-           did not see their associated directories this time around */
-        osts_destroy(ctxt);
-
-        /* copy the new_ost_tree into place over the global ost_tree */
-        memcpy(&ctxt->ost_tree, &new_ost_tree, sizeof(struct rbt));
-
-        return;
+	if (lustre_targets_refresh(&ctxt->ost_tree, OBDFILTER_PATH,
+				   ost_create, ost_destroy, ctxt) < 0) {
+		ovis_log(ctxt->base.log, OVIS_LDEBUG, "unable to open ost dir %s\n",
+			 OBDFILTER_PATH);
+	}
 }
 
 static void osts_sample(lo_context_t ctxt)
 {
-        struct rbn *rbn;
+	struct rbn *rbn;
 
-        /* walk tree of known OSTs */
-        RBT_FOREACH(rbn, &ctxt->ost_tree) {
-                struct ost_data *ost;
-                ost = container_of(rbn, struct ost_data, ost_tree_node);
+	/* walk tree of known OSTs */
+	RBT_FOREACH(rbn, &ctxt->ost_tree) {
+		struct lustre_target *ost = lustre_target_from_rbn(rbn);
+
 		if (ctxt->general_stats_enabled) {
 			lustre_general_sample(&general_schema, &ctxt->base,
 					      ost->name, ost->stats_path, ost->osd_path,
@@ -259,7 +150,7 @@ static void osts_sample(lo_context_t ctxt)
 						ost->fs_name, ost->name,
 						ost->job_stats_path, &ost->job_stats);
 		}
-        }
+	}
 }
 
 static int config(ldmsd_plug_handle_t handle,
@@ -341,7 +232,7 @@ static void destructor(ldmsd_plug_handle_t handle)
 	lo_context_t ctxt = ldmsd_plug_ctxt_get(handle);
 
 	ovis_log(ctxt->base.log, OVIS_LDEBUG, "term() called\n");
-	osts_destroy(ctxt);
+	lustre_targets_destroy(&ctxt->ost_tree, ost_destroy, ctxt);
 	lustre_general_schema_fini(&general_schema, &ctxt->base);
 	lustre_job_stats_schema_fini(&job_stats_schema, &ctxt->base);
 

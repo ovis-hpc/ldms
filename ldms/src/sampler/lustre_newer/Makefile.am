@@ -8,7 +8,8 @@ EXTRA_DIST =
 noinst_LTLIBRARIES += liblustre_shared.la
 liblustre_shared_la_SOURCES = lustre_shared.c lustre_shared.h \
 	lustre_job_stats.c lustre_job_stats.h \
-	lustre_general.c lustre_general.h
+	lustre_general.c lustre_general.h \
+	lustre_target.c lustre_target.h
 liblustre_shared_la_LIBADD = \
 	$(top_builddir)/ldms/src/core/libldms.la
 liblustre_shared_la_CPPFLAGS = \

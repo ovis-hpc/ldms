@@ -18,6 +18,7 @@
 #include "config.h"
 #include "lustre_client.h"
 #include "lustre_general.h"
+#include "lustre_target.h"
 #include "jobid_helper.h"
 
 /* locations where llite stats might be found */
@@ -136,91 +137,35 @@ static void general_schema_setup(lc_context_t ctxt)
 	general_schema.u64_lists[i] = NULL;
 }
 
-struct llite_data {
-        char *fs_name;
-        char *name;
-        char *path;
-        char *stats_path;
-        ldms_set_t general_metric_set; /* a pointer */
-        struct rbn llite_tree_node;
-};
-
-static struct llite_data *llite_create(lc_context_t ctxt, const char *llite_name, const char *basedir)
+static struct lustre_target *llite_create(const char *name, const char *basedir, void *arg)
 {
-        struct llite_data *llite;
-        char path_tmp[PATH_MAX];
-        char *state;
+	lc_context_t ctxt = arg;
+	struct lustre_target *llite;
 
-        ovis_log(ctxt->base.log, OVIS_LDEBUG, " llite_create() %s from %s\n",
-               llite_name, basedir);
-        llite = calloc(1, sizeof(*llite));
-        if (llite == NULL)
-                goto out1;
-        llite->name = strdup(llite_name);
-        if (llite->name == NULL)
-                goto out2;
-        snprintf(path_tmp, PATH_MAX, "%s/%s", basedir, llite_name);
-        llite->path = strdup(path_tmp);
-        if (llite->path == NULL)
-                goto out3;
-        snprintf(path_tmp, PATH_MAX, "%s/stats", llite->path);
-        llite->stats_path = strdup(path_tmp);
-        if (llite->stats_path == NULL)
-                goto out4;
-        llite->fs_name = strdup(llite_name);
-        if (llite->fs_name == NULL)
-                goto out5;
-        if (strtok_r(llite->fs_name, "-", &state) == NULL) {
-                ovis_log(ctxt->base.log, OVIS_LWARNING, "unable to parse filesystem name from \"%s\"\n",
-                       llite->fs_name);
-                goto out6;
-        }
-        llite->general_metric_set = lustre_general_create(&general_schema,
-                                                          &ctxt->base,
-                                                          llite->fs_name,
-                                                          llite->name);
-        if (llite->general_metric_set == NULL)
-                goto out6;
-        rbn_init(&llite->llite_tree_node, llite->name);
+	llite = lustre_target_alloc(&ctxt->base, name, basedir, "stats");
+	if (llite == NULL)
+		return NULL;
+	llite->general_metric_set = lustre_general_create(&general_schema,
+							  &ctxt->base,
+							  llite->fs_name,
+							  llite->name);
+	if (llite->general_metric_set == NULL) {
+		int err = errno;
+		lustre_target_free(llite);
+		errno = err;
+		return NULL;
+	}
 
-        return llite;
-out6:
-        free(llite->fs_name);
-out5:
-        free(llite->stats_path);
-out4:
-        free(llite->path);
-out3:
-        free(llite->name);
-out2:
-        free(llite);
-out1:
-        return NULL;
+	return llite;
 }
 
-static void llite_destroy(lc_context_t ctxt, struct llite_data *llite)
+static void llite_destroy(struct lustre_target *llite, void *arg)
 {
-        ovis_log(ctxt->base.log, OVIS_LDEBUG, "llite_destroy() %s\n", llite->name);
-        lustre_general_destroy(&ctxt->base, llite->general_metric_set);
-        free(llite->fs_name);
-        free(llite->stats_path);
-        free(llite->path);
-        free(llite->name);
-        free(llite);
-}
+	lc_context_t ctxt = arg;
 
-static void llites_destroy(lc_context_t ctxt)
-{
-        struct rbn *rbn;
-        struct llite_data *llite;
-
-        while (!rbt_empty(&ctxt->llite_tree)) {
-                rbn = rbt_min(&ctxt->llite_tree);
-                llite = container_of(rbn, struct llite_data,
-                                   llite_tree_node);
-                rbt_del(&ctxt->llite_tree, rbn);
-                llite_destroy(ctxt, llite);
-        }
+	ovis_log(ctxt->base.log, OVIS_LDEBUG, "llite_destroy() %s\n", llite->name);
+	lustre_general_destroy(&ctxt->base, llite->general_metric_set);
+	lustre_target_free(llite);
 }
 
 /* Different versions of Lustre put the llite client stats in different place.
@@ -259,85 +204,45 @@ static const char *const find_llite_path(lc_context_t ctxt)
 
 static int dir_once_log;
 /* List subdirectories in llite_path to get list of
-   LLITE names.  Create llite_data structures for any LLITEs that we
+   LLITE names.  Create targets for any LLITEs that we
    have not seen, and delete any that we no longer see. */
 static int llites_refresh(lc_context_t ctxt)
 {
-        const char *llite_path;
-        struct dirent *dirent;
-        DIR *dir;
-        struct rbt new_llite_tree;
-	int err = 0;
+	const char *llite_path;
+	int err;
 
-        llite_path = find_llite_path(ctxt);
-        if (llite_path == NULL) {
-                return 0;
-        }
+	llite_path = find_llite_path(ctxt);
+	if (llite_path == NULL) {
+		return 0;
+	}
 
-        rbt_init(&new_llite_tree, lustre_string_comparator);
-
-        /* Make sure we have llite_data objects in the new_llite_tree for
-           each currently existing directory.  We can find the objects
-           cached in the context llite_tree (in which case we move them
-           from llite_tree to new_llite_tree), or they can be newly allocated
-           here. */
-        dir = opendir(llite_path);
-        if (dir == NULL) {
+	err = lustre_targets_refresh(&ctxt->llite_tree, llite_path,
+				     llite_create, llite_destroy, ctxt);
+	if (err < 0) {
 		if (!dir_once_log) {
-	                ovis_log(ctxt->base.log, OVIS_LDEBUG, "unable to open llite dir %s\n",
-	                       llite_path);
+			ovis_log(ctxt->base.log, OVIS_LDEBUG, "unable to open llite dir %s\n",
+				 llite_path);
 			dir_once_log = 1;
 		}
-                return 0;
-        }
+		return 0;
+	}
 	dir_once_log = 0;
-        while ((dirent = readdir(dir)) != NULL) {
-                struct rbn *rbn;
-                struct llite_data *llite;
 
-                if (dirent->d_type != DT_DIR ||
-                    strcmp(dirent->d_name, ".") == 0 ||
-                    strcmp(dirent->d_name, "..") == 0)
-                        continue;
-                rbn = rbt_find(&ctxt->llite_tree, dirent->d_name);
-		errno = 0;
-                if (rbn) {
-                        llite = container_of(rbn, struct llite_data,
-                                           llite_tree_node);
-                        rbt_del(&ctxt->llite_tree, &llite->llite_tree_node);
-                } else {
-                        llite = llite_create(ctxt, dirent->d_name, llite_path);
-                }
-                if (llite == NULL) {
-			err = errno;
-                        continue;
-		}
-                rbt_ins(&new_llite_tree, &llite->llite_tree_node);
-        }
-        closedir(dir);
-
-        /* destroy any llites remaining in the context llite_tree since we
-           did not see their associated directories this time around */
-        llites_destroy(ctxt);
-
-        /* copy the new_llite_tree into place over the context llite_tree */
-        memcpy(&ctxt->llite_tree, &new_llite_tree, sizeof(struct rbt));
-
-        return err;
+	return err;
 }
 
 static void llites_sample(lc_context_t ctxt)
 {
-        struct rbn *rbn;
+	struct rbn *rbn;
 
-        /* walk tree of known LLITEs */
-        RBT_FOREACH(rbn, &ctxt->llite_tree) {
-                struct llite_data *llite;
-                llite = container_of(rbn, struct llite_data, llite_tree_node);
-                lustre_general_sample(&general_schema, &ctxt->base,
+	/* walk tree of known LLITEs */
+	RBT_FOREACH(rbn, &ctxt->llite_tree) {
+		struct lustre_target *llite = lustre_target_from_rbn(rbn);
+
+		lustre_general_sample(&general_schema, &ctxt->base,
 				      llite->name, llite->stats_path, NULL,
 				      llite->general_metric_set);
-        }
+	}
 }
 
 static int config(ldmsd_plug_handle_t handle,
@@ -429,7 +334,7 @@ static void destructor(ldmsd_plug_handle_t handle)
 	lc_context_t ctxt = ldmsd_plug_ctxt_get(handle);
 
 	ovis_log(ctxt->base.log, OVIS_LDEBUG, "term() called\n");
-	llites_destroy(ctxt);
+	lustre_targets_destroy(&ctxt->llite_tree, llite_destroy, ctxt);
 	lustre_general_schema_fini(&general_schema, &ctxt->base);
 	free(ctxt->test_path);
 	lustre_base_fini(&ctxt->base);
