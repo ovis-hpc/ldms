@@ -7,7 +7,8 @@ EXTRA_DIST =
 
 noinst_LTLIBRARIES += liblustre_shared.la
 liblustre_shared_la_SOURCES = lustre_shared.c lustre_shared.h \
-	lustre_job_stats.c lustre_job_stats.h
+	lustre_job_stats.c lustre_job_stats.h \
+	lustre_general.c lustre_general.h
 liblustre_shared_la_LIBADD = \
 	$(top_builddir)/ldms/src/core/libldms.la
 liblustre_shared_la_CPPFLAGS = \
@@ -15,9 +16,7 @@ liblustre_shared_la_CPPFLAGS = \
 
 liblustre_client_la_SOURCES = \
 	lustre_client.c \
-	lustre_client_general.c \
 	lustre_client.h \
-	lustre_client_general.h \
 	lustre_shared.h
 liblustre_client_la_LIBADD = \
 	$(top_builddir)/ldms/src/core/libldms.la \
@@ -38,9 +37,7 @@ EXTRA_DIST += ldms-sampler_lustre_client.rst
 
 liblustre_mdt_la_SOURCES = \
 	lustre_mdt.c \
-	lustre_mdt_general.c \
 	lustre_mdt.h \
-	lustre_mdt_general.h \
 	lustre_shared.h
 liblustre_mdt_la_LIBADD = \
 	$(top_builddir)/ldms/src/core/libldms.la \
@@ -59,9 +56,7 @@ EXTRA_DIST += ldms-sampler_lustre_mdt.rst
 
 liblustre_ost_la_SOURCES = \
 	lustre_ost.c \
-	lustre_ost_general.c \
 	lustre_ost.h \
-	lustre_ost_general.h \
 	lustre_shared.h
 liblustre_ost_la_LIBADD = \
 	$(top_builddir)/ldms/src/core/libldms.la \

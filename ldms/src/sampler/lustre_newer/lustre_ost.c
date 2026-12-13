@@ -16,7 +16,7 @@
 #include "ldmsd_plug_api.h"
 #include "config.h"
 #include "lustre_ost.h"
-#include "lustre_ost_general.h"
+#include "lustre_general.h"
 #include "lustre_job_stats.h"
 #include "lustre_shared.h"
 
@@ -26,6 +26,34 @@ static const char * const possible_osd_base_paths[] = {
 	"/sys/fs/lustre", /* at least lustre >= 1.15 (probably >= 1.12) */
 	"/proc/fs/lustre", /* older lustre */
 	NULL
+};
+
+static const char * const obdfilter_stats_uint64_t_entries[] = {
+	"read_bytes.sum", /* sum field from read_bytes entry */
+	"write_bytes.sum",/* sum field from write_bytes entry */
+        "setattr",
+        "punch",
+        "sync",
+        "destroy",
+        "create",
+        "statfs",
+        "get_info",
+        "set_info",
+        "quotactl",
+        "connect",
+        "reconnect",
+        "disconnect",
+        "preprw",
+        "commitrw",
+        "ping",
+        NULL
+};
+
+static struct lustre_general_schema general_schema = {
+	.schema_name = "lustre_ost",
+	.target_type = "ost",
+	.u64_lists = { obdfilter_stats_uint64_t_entries, NULL },
+	.osd_stats = true,
 };
 
 static const char * const job_stats_uint64_t_entries[] = {
@@ -98,7 +126,8 @@ static struct ost_data *ost_create(lo_context_t ctxt, const char *ost_name, cons
                 goto out7;
         }
 	if (ctxt->general_stats_enabled) {
-		ost->general_metric_set = ost_general_create(ctxt, ost->fs_name, ost->name);
+		ost->general_metric_set = lustre_general_create(&general_schema, &ctxt->base,
+								ost->fs_name, ost->name);
 		if (ost->general_metric_set == NULL)
 			goto out7;
 	}
@@ -129,7 +158,7 @@ static void ost_destroy(lo_context_t ctxt, struct ost_data *ost)
 {
         ovis_log(ctxt->base.log, OVIS_LDEBUG, "ost_destroy() %s\n", ost->name);
 	if (ctxt->general_stats_enabled) {
-		ost_general_destroy(ctxt, ost->general_metric_set);
+		lustre_general_destroy(&ctxt->base, ost->general_metric_set);
 	}
 	if (ctxt->job_stats_enabled) {
 		lustre_job_stats_destroy(&ctxt->base, &ost->job_stats);
@@ -221,8 +250,9 @@ static void osts_sample(lo_context_t ctxt)
                 struct ost_data *ost;
                 ost = container_of(rbn, struct ost_data, ost_tree_node);
 		if (ctxt->general_stats_enabled) {
-			ost_general_sample(ctxt, ost->name, ost->stats_path, ost->osd_path,
-					   ost->general_metric_set);
+			lustre_general_sample(&general_schema, &ctxt->base,
+					      ost->name, ost->stats_path, ost->osd_path,
+					      ost->general_metric_set);
 		}
 		if (ctxt->job_stats_enabled) {
 			lustre_job_stats_sample(&job_stats_schema, &ctxt->base,
@@ -258,8 +288,8 @@ static int sample(ldmsd_plug_handle_t handle)
 
 	ovis_log(ctxt->base.log, OVIS_LDEBUG, "sample() called\n");
         if (ctxt->general_stats_enabled
-	    && ost_general_schema_is_initialized() < 0) {
-                if (ost_general_schema_init(ctxt) < 0) {
+	    && general_schema.schema == NULL) {
+                if (lustre_general_schema_init(&general_schema, &ctxt->base) < 0) {
                         ovis_log(ctxt->base.log, OVIS_LERROR, "general schema create failed\n");
                         return ENOMEM;
                 }
@@ -312,7 +342,7 @@ static void destructor(ldmsd_plug_handle_t handle)
 
 	ovis_log(ctxt->base.log, OVIS_LDEBUG, "term() called\n");
 	osts_destroy(ctxt);
-	ost_general_schema_fini(ctxt);
+	lustre_general_schema_fini(&general_schema, &ctxt->base);
 	lustre_job_stats_schema_fini(&job_stats_schema, &ctxt->base);
 
 	lustre_base_fini(&ctxt->base);

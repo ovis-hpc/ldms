@@ -17,7 +17,7 @@
 #include "ldmsd_plug_api.h"
 #include "config.h"
 #include "lustre_client.h"
-#include "lustre_client_general.h"
+#include "lustre_general.h"
 #include "jobid_helper.h"
 
 /* locations where llite stats might be found */
@@ -26,6 +26,115 @@ static const char * const llite_paths[] = {
         "/proc/fs/lustre/llite",          /* lustre pre-2.12 */
 };
 static const int llite_paths_len = sizeof(llite_paths) / sizeof(llite_paths[0]);
+
+static const char * const llite_stats_uint64_t_entries[] = {
+        "dirty_pages_hits",
+        "dirty_pages_misses",
+        "read_bytes.sum",
+        "write_bytes.sum",
+        "brw_read.sum",
+        "brw_write.sum",
+        "ioctl",
+        "open",
+        "close",
+        "mmap",
+        "page_fault",
+        "page_mkwrite",
+        "seek",
+        "fsync",
+        "readdir",
+        "setattr",
+        "truncate",
+        "flock",
+        "getattr",
+        "create",
+        "link",
+        "unlink",
+        "symlink",
+        "mkdir",
+        "rmdir",
+        "mknod",
+        "rename",
+        "statfs",
+        "alloc_inode",
+        "setxattr",
+        "getxattr",
+        "getxattr_hits",
+        "listxattr",
+        "removexattr",
+        "inode_permission",
+        NULL
+};
+
+/* the following get added to the schema if extra215 config option is present. */
+static const char * const extra215_llite_stats_uint64_t_entries[] = {
+        "read",
+        "write",
+        "opencount",
+        "openclosetime",
+	"fallocate",
+	"pcc_attach",
+	"pcc_detach",
+	"pcc_auto_attach",
+	"pcc_hit_bytes",
+	"pcc_attach_bytes",
+	"hybrid_noswitch",
+	"hybrid_writesize_switch",
+	"hybrid_readsize_switch",
+	"hybrid_read_bytes.sum",
+	"hybrid_write_bytes.sum",
+	NULL
+};
+
+/* the following exist at least as far back as 2.15 lustre clients */
+static const char * const extratimes_llite_stats_uint64_t_entries[] = {
+	"start_time", /* this truncates the data to seconds; it's ok. */
+	"elapsed_time", /* this truncates the data to seconds; it's ok. */
+        NULL
+};
+
+static int llite_schema_hook(ldms_schema_t sch)
+{
+	return jobid_helper_schema_add(sch);
+}
+
+static void llite_set_hook(ldms_set_t set, struct lustre_base *base)
+{
+	lc_context_t ctxt = container_of(base, typeof(*ctxt), base);
+
+	base_auth_set(&ctxt->auth, set);
+}
+
+static struct lustre_general_schema general_schema = {
+	/* schema_name and u64_lists are filled in by general_schema_setup() */
+	.target_type = "llite",
+	.osd_stats = false,
+	.schema_hook = llite_schema_hook,
+	.set_hook = llite_set_hook,
+	.sample_hook = jobid_helper_metric_update,
+};
+
+/*
+ * Fixed names for the schema variants are defined as lustre_client_%d,
+ * with the value of schema_extras, unless schema_extras==0.
+ */
+static void general_schema_setup(lc_context_t ctxt)
+{
+	int i = 0;
+
+	if (ctxt->schema_extras)
+		snprintf(general_schema.schema_name, sizeof(general_schema.schema_name),
+			 "lustre_client_%d", ctxt->schema_extras);
+	else
+		snprintf(general_schema.schema_name, sizeof(general_schema.schema_name),
+			 "lustre_client");
+	general_schema.u64_lists[i++] = llite_stats_uint64_t_entries;
+	if (ctxt->schema_extras & EXTRA215)
+		general_schema.u64_lists[i++] = extra215_llite_stats_uint64_t_entries;
+	if (ctxt->schema_extras & EXTRATIMES)
+		general_schema.u64_lists[i++] = extratimes_llite_stats_uint64_t_entries;
+	general_schema.u64_lists[i] = NULL;
+}
 
 struct llite_data {
         char *fs_name;
@@ -66,9 +175,10 @@ static struct llite_data *llite_create(lc_context_t ctxt, const char *llite_name
                        llite->fs_name);
                 goto out6;
         }
-        llite->general_metric_set = llite_general_create(ctxt,
-                                                         llite->fs_name,
-                                                         llite->name);
+        llite->general_metric_set = lustre_general_create(&general_schema,
+                                                          &ctxt->base,
+                                                          llite->fs_name,
+                                                          llite->name);
         if (llite->general_metric_set == NULL)
                 goto out6;
         rbn_init(&llite->llite_tree_node, llite->name);
@@ -91,7 +201,7 @@ out1:
 static void llite_destroy(lc_context_t ctxt, struct llite_data *llite)
 {
         ovis_log(ctxt->base.log, OVIS_LDEBUG, "llite_destroy() %s\n", llite->name);
-        llite_general_destroy(ctxt, llite->general_metric_set);
+        lustre_general_destroy(&ctxt->base, llite->general_metric_set);
         free(llite->fs_name);
         free(llite->stats_path);
         free(llite->path);
@@ -224,9 +334,9 @@ static void llites_sample(lc_context_t ctxt)
         RBT_FOREACH(rbn, &ctxt->llite_tree) {
                 struct llite_data *llite;
                 llite = container_of(rbn, struct llite_data, llite_tree_node);
-                llite_general_sample(ctxt,
-				     llite->name, llite->stats_path,
-				     llite->general_metric_set);
+                lustre_general_sample(&general_schema, &ctxt->base,
+				      llite->name, llite->stats_path, NULL,
+				      llite->general_metric_set);
         }
 }
 
@@ -272,8 +382,9 @@ static int sample(ldmsd_plug_handle_t handle)
 	lc_context_t ctxt = ldmsd_plug_ctxt_get(handle);
 
 	ovis_log(ctxt->base.log, OVIS_LDEBUG, "sample() called\n");
-        if (llite_general_schema_is_initialized() < 0) {
-                if (llite_general_schema_init(ctxt) < 0) {
+        if (general_schema.schema == NULL) {
+                general_schema_setup(ctxt);
+                if (lustre_general_schema_init(&general_schema, &ctxt->base) < 0) {
                         ovis_log(ctxt->base.log, OVIS_LERROR, "general schema create failed\n");
                         return ENOMEM;
                 }
@@ -319,7 +430,7 @@ static void destructor(ldmsd_plug_handle_t handle)
 
 	ovis_log(ctxt->base.log, OVIS_LDEBUG, "term() called\n");
 	llites_destroy(ctxt);
-	llite_general_schema_fini(ctxt);
+	lustre_general_schema_fini(&general_schema, &ctxt->base);
 	free(ctxt->test_path);
 	lustre_base_fini(&ctxt->base);
 	free(ctxt);

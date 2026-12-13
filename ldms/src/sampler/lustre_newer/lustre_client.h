@@ -12,6 +12,9 @@
 #include "lustre_shared.h"
 #include "sampler_base.h"
 
+#define EXTRA215 0x1
+#define EXTRATIMES 0x2
+
 typedef struct {
 	struct lustre_base base;
 	struct rbt llite_tree; /* red-black tree root for llites */
