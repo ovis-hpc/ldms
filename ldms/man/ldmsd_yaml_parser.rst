@@ -94,7 +94,8 @@ daemons
 | List of dictionaries describing LDMS daemons that are part of the cluster and
   their endpoints that share transport configurations. The primary keys are
   "names", "hosts", "endpoints", and "environment". Any keys provided that do not
-  match this string values (except for "stream_enable" and "msg_enable") are
+  match this string values (except for "stream_enable", "msg_enable", and
+  "command_perm") are
   assumed to be either CLI commands, or overarching default configuration
   commands for a daemon. This includes commands such as "metric_sets_default_authz",
   and "set_memory". If a command requires multiple parameters, it may be set as a dictionary.
@@ -194,6 +195,28 @@ is disabled by default. Set to true to enable LDMS message functionality.
       |
       | Enable LDMS message functionality for this daemon. If omitted or set to
         false, messages will be disabled.
+
+command_perm
+------------
+
+List of dictionaries that set which users may run configuration commands
+in-band. Each dictionary generates one **command_perm** command. See
+:ref:`ldmsd_config_files(7) <ldmsd_config_files>` for details.
+
+   **name**
+      |
+      | A command name, or a list of command names.
+
+   **perm**
+      |
+      | One of "none", "user", "ug", or "all".
+
+| e.g.
+| command_perm:
+    - name: [prdcr_status, updtr_status, strgp_status]
+      perm: all
+    - name: stream_publish
+      perm: none
 
 aggregators
 ===========

@@ -376,11 +376,14 @@ class YamlCfg(object):
             cli_opt = {}
             stream_enabled = False
             msg_enabled = False
+            command_perm = None
             for key in spec:
                 if key == 'stream_enable' :
                     stream_enabled = spec['stream_enable']
                 elif key == 'msg_enable':
                     msg_enabled = spec['msg_enable']
+                elif key == 'command_perm':
+                    command_perm = spec['command_perm']
                 elif key not in ['hosts','names','endpoints','environment']:
                     cli_opt[key] = spec[key]
             for dname, host in zip(dnames, hosts):
@@ -392,6 +395,8 @@ class YamlCfg(object):
                     ep_dict[dname]['cli_opt'] = cli_opt
                 ep_dict[dname]['stream_enable'] = stream_enabled
                 ep_dict[dname]['msg_enable'] = msg_enabled
+                if command_perm is not None:
+                    ep_dict[dname]['command_perm'] = command_perm
                 dcount = 0
                 for ep_, ep_port, ep in zip(ep_names, ep_ports, spec['endpoints']):
                     port = ep_port.pop(0)
@@ -1052,6 +1057,27 @@ class YamlCfg(object):
                 dstr += f'env {attr}={self.daemons[dname]["environment"][attr]}\n'
         return dstr
 
+    def write_command_perm(self, dstr, dname):
+        cperm = check_opt('command_perm', self.daemons[dname])
+        if cperm is None:
+            return dstr
+        if type(cperm) is dict:
+            cperm = [ cperm ]
+        if type(cperm) is not list:
+            self.log.error(f'"command_perm" must be a list of dictionaries '\
+                           f'with "name" and "perm" keys')
+            sys.exit(errno.EINVAL)
+        for ent in cperm:
+            if type(ent) is not dict or 'name' not in ent or 'perm' not in ent:
+                self.log.error(f'Each "command_perm" entry must be a dictionary '\
+                               f'with "name" and "perm" keys')
+                sys.exit(errno.EINVAL)
+            names = ent['name']
+            if type(names) is list:
+                names = ','.join(str(n) for n in names)
+            dstr += f'command_perm name={names} perm={ent["perm"]}\n'
+        return dstr
+
     def write_stream_enable(self, dstr, dname):
         if self.daemons[dname]['stream_enable']:
             dstr += f"stream_enable\n"
@@ -1239,6 +1265,7 @@ class YamlCfg(object):
         dstr = ''
         dstr = self.write_env(dstr, dname)
         dstr = self.write_options(dstr, dname)
+        dstr = self.write_command_perm(dstr, dname)
         dstr = self.write_stream_enable(dstr, dname)
         dstr = self.write_msg_enable(dstr, dname)
         dstr = self.write_sampler(dstr, dname, auth_listen)

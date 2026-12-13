@@ -78,6 +78,7 @@ struct req_str_id req_str_id_table[] = {
 	{  "bridge_del",         LDMSD_PRDCR_DEL_REQ },
 	{  "bridge_start",       LDMSD_PRDCR_START_REQ },
 	{  "bridge_stop",        LDMSD_PRDCR_STOP_REQ },
+	{  "command_perm",       LDMSD_COMMAND_PERM_REQ  },
 	{  "config",             LDMSD_PLUGN_CONFIG_REQ  },
 	{  "daemon",             LDMSD_DAEMON_STATUS_REQ  },
 	{  "daemon_exit",        LDMSD_EXIT_DAEMON_REQ  },
@@ -441,6 +442,7 @@ const char *ldmsd_req_id2str(enum ldmsd_request req_id)
 	case LDMSD_XPRT_STATS_RESET_REQ:	return "xprt_stats_reset";
 	case LDMSD_THREAD_STATS_RESET_REQ:	return "thread_stats_reset";
 	case LDMSD_PROFILING_RESET_REQ:	return "profiling_reset";
+	case LDMSD_COMMAND_PERM_REQ:	return "command_perm";
 	case LDMSD_UPDATE_TIME_STATS_RESET_REQ:	return "update_time_stats_reset";
 	case LDMSD_STORE_TIME_STATS_RESET_REQ:	return "store_time_stats_reset";
 	case LDMSD_STREAM_CLIENT_DUMP_RESET_REQ:	return "stream_client_dump_reset";

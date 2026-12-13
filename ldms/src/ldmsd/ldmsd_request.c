@@ -198,6 +198,8 @@ struct request_handler_entry {
 	ldmsd_request_handler_t handler;
 	int flag; /* Lower 12 bit (mask 0777) for request permisson.
 		   * The rest is reserved for ldmsd_request use. */
+	char *perm_verb; /* The verb given to command_perm, or NULL if the
+			  * permission has not been changed by command_perm */
 };
 
 static int example_handler(ldmsd_req_ctxt_t req_ctxt);
@@ -261,6 +263,8 @@ static int set_stats_handler(ldmsd_req_ctxt_t req_ctxt);
 static int unimplemented_handler(ldmsd_req_ctxt_t req_ctxt);
 static int eperm_handler(ldmsd_req_ctxt_t req_ctxt);
 static int ebusy_handler(ldmsd_req_ctxt_t reqc);
+static int disabled_handler(ldmsd_req_ctxt_t reqc);
+static int command_perm_handler(ldmsd_req_ctxt_t reqc);
 static int updtr_task_status_handler(ldmsd_req_ctxt_t req_ctxt);
 static int prdcr_hint_tree_status_handler(ldmsd_req_ctxt_t reqc);
 static int update_time_stats_handler(ldmsd_req_ctxt_t reqc);
@@ -367,6 +371,10 @@ static int smplrp_stop_handler(ldmsd_req_ctxt_t reqc);
 #define XALL 0111
 /* executable for user, and group */
 #define XUG 0110
+/* executable for user only */
+#define XUSER 0100
+/* not executable in-band by anyone (including root) */
+#define XNONE 0
 /* flag if config request modifies existing configuration */
 #define MOD 010000
 
@@ -584,6 +592,9 @@ static struct request_handler_entry request_handler[] = {
 	},
 	[LDMSD_PROFILING_RESET_REQ] = {
 		LDMSD_PROFILING_RESET_REQ, profiling_reset_handler, XUG
+	},
+	[LDMSD_COMMAND_PERM_REQ] = {
+		LDMSD_COMMAND_PERM_REQ, command_perm_handler, XUG | MOD
 	},
 	[LDMSD_UPDATE_TIME_STATS_RESET_REQ] = {
 		LDMSD_UPDATE_TIME_STATS_RESET_REQ, update_time_stats_reset_handler, XUG
@@ -888,6 +899,7 @@ int is_req_id_priority(enum ldmsd_request req_id)
 	case LDMSD_MSG_ENABLE_REQ:
 	case LDMSD_STORAGE_THR_SET_REQ:
 	case LDMSD_STORAGE_MAX_Q_DEPTH_SET_REQ:
+	case LDMSD_COMMAND_PERM_REQ:
 		return 1;
 	default:
 		return 0;
@@ -1196,6 +1208,12 @@ int ldmsd_handle_request(ldmsd_req_ctxt_t reqc)
 	if (ldms) {
 		/* NOTE: NULL xprt is a config file.
 		 *       So, this is an in-band ldms xprt */
+
+		/* Check if the command has been disabled by command_perm.
+		 * This must come before ldms_access_check() because root
+		 * always passes that check. */
+		if (0 == (ent->flag & 0777))
+			return disabled_handler(reqc);
 
 		/* check against inband mask */
 		mask = ldmsd_inband_cfg_mask_get();
@@ -6795,6 +6813,175 @@ extern int banner;
 extern int do_kernel;
 extern char *setfile;
 extern int ev_thread_count;
+
+static const char *command_perm_str(int perm)
+{
+	switch (perm) {
+	case XNONE:	return "none";
+	case XUSER:	return "user";
+	case XUG:	return "ug";
+	case XALL:	return "all";
+	}
+	return "unknown";
+}
+
+static int command_perm_str2perm(const char *s)
+{
+	if (0 == strcmp(s, "none"))
+		return XNONE;
+	if (0 == strcmp(s, "user"))
+		return XUSER;
+	if (0 == strcmp(s, "ug"))
+		return XUG;
+	if (0 == strcmp(s, "all"))
+		return XALL;
+	return -1;
+}
+
+/*
+ * command_perm name=<verb>[,<verb>,...] perm=<none|user|ug|all>
+ *
+ * Set the in-band permission of one or more configuration commands.
+ * This is only accepted from configuration files, and it is processed
+ * with the other start-up commands before in-band configuration is
+ * enabled.
+ *
+ * All of the verbs are validated before any permission is changed,
+ * so an invalid command line leaves every permission as it was.
+ */
+static int command_perm_handler(ldmsd_req_ctxt_t reqc)
+{
+	char *names = NULL;
+	char *perm_s = NULL;
+	char *verb, *ptr;
+	int perm;
+	int n = 0, i;
+	uint32_t *ids = NULL;
+	char **verbs = NULL;
+	struct request_handler_entry *ent;
+	const int nent = sizeof(request_handler)/sizeof(request_handler[0]);
+
+	reqc->errcode = 0;
+
+	if (LDMSD_CFG_TYPE_LDMS == reqc->xprt->type) {
+		reqc->errcode = EPERM;
+		Snprintf(&reqc->line_buf, &reqc->line_len,
+			 "command_perm is only allowed in configuration files.");
+		goto send_reply;
+	}
+
+	names = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_NAME);
+	if (!names) {
+		reqc->errcode = EINVAL;
+		Snprintf(&reqc->line_buf, &reqc->line_len,
+			 "The attribute 'name' is required by command_perm.");
+		goto send_reply;
+	}
+	perm_s = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_PERM);
+	if (!perm_s) {
+		reqc->errcode = EINVAL;
+		Snprintf(&reqc->line_buf, &reqc->line_len,
+			 "The attribute 'perm' is required by command_perm.");
+		goto send_reply;
+	}
+	perm = command_perm_str2perm(perm_s);
+	if (perm < 0) {
+		reqc->errcode = EINVAL;
+		Snprintf(&reqc->line_buf, &reqc->line_len,
+			 "Invalid perm '%s'. It must be one of none, user, ug, or all.",
+			 perm_s);
+		goto send_reply;
+	}
+
+	/* An upper bound on the number of verbs */
+	n = 1;
+	for (ptr = names; *ptr; ptr++) {
+		if (*ptr == ',')
+			n++;
+	}
+	ids = calloc(n, sizeof(*ids));
+	verbs = calloc(n, sizeof(*verbs));
+	if (!ids || !verbs) {
+		reqc->errcode = ENOMEM;
+		Snprintf(&reqc->line_buf, &reqc->line_len, "Out of memory");
+		goto send_reply;
+	}
+
+	/* Validate every verb before changing anything */
+	n = 0;
+	for (verb = strtok_r(names, ",", &ptr); verb;
+	     verb = strtok_r(NULL, ",", &ptr)) {
+		uint32_t id = ldmsd_req_str2id(verb);
+		if (id == LDMSD_NOTSUPPORT_REQ || id >= nent ||
+		    !request_handler[id].handler) {
+			reqc->errcode = EINVAL;
+			Snprintf(&reqc->line_buf, &reqc->line_len,
+				 "command_perm: unknown command '%s'.", verb);
+			goto send_reply;
+		}
+		if (id == LDMSD_COMMAND_PERM_REQ) {
+			reqc->errcode = EINVAL;
+			Snprintf(&reqc->line_buf, &reqc->line_len,
+				 "command_perm: the permission of "
+				 "'command_perm' cannot be changed.");
+			goto send_reply;
+		}
+		if (request_handler[id].flag & LDMSD_PERM_FAILOVER_INTERNAL) {
+			reqc->errcode = EINVAL;
+			Snprintf(&reqc->line_buf, &reqc->line_len,
+				 "command_perm: '%s' is an internal request.",
+				 verb);
+			goto send_reply;
+		}
+		ids[n] = id;
+		verbs[n] = strdup(verb);
+		if (!verbs[n]) {
+			reqc->errcode = ENOMEM;
+			Snprintf(&reqc->line_buf, &reqc->line_len,
+				 "Out of memory");
+			goto send_reply;
+		}
+		n++;
+	}
+	if (n == 0) {
+		reqc->errcode = EINVAL;
+		Snprintf(&reqc->line_buf, &reqc->line_len,
+			 "command_perm: no command names were given.");
+		goto send_reply;
+	}
+
+	/* Apply. Nothing below can fail. */
+	for (i = 0; i < n; i++) {
+		ent = &request_handler[ids[i]];
+		ent->flag = (ent->flag & ~0777) | perm;
+		free(ent->perm_verb);
+		ent->perm_verb = verbs[i];
+		verbs[i] = NULL; /* now owned by ent */
+		ovis_log(config_log, OVIS_LINFO,
+			 "command_perm: '%s' (%s) set to '%s'.\n",
+			 ent->perm_verb, ldmsd_req_id2str(ids[i]),
+			 command_perm_str(perm));
+		if (perm == XALL && (ent->flag & MOD)) {
+			ovis_log(config_log, OVIS_LWARN,
+				 "command_perm: '%s' modifies the daemon "
+				 "configuration and can now be run by any "
+				 "authenticated user.\n", ent->perm_verb);
+		}
+	}
+
+send_reply:
+	ldmsd_send_req_response(reqc, reqc->line_buf);
+	if (verbs) {
+		for (i = 0; i < n; i++)
+			free(verbs[i]);
+	}
+	free(ids);
+	free(verbs);
+	free(names);
+	free(perm_s);
+	return 0;
+}
+
 static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 {
 	FILE *fp = NULL;
@@ -6843,6 +7030,15 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 			fprintf(fp, " -s %s", setfile);
 	}
 	fprintf(fp, "\n");
+
+	/* Command permissions set by command_perm */
+	for (i = 0; i < sizeof(request_handler)/sizeof(request_handler[0]); i++) {
+		if (!request_handler[i].perm_verb)
+			continue;
+		fprintf(fp, "command_perm name=%s perm=%s\n",
+			request_handler[i].perm_verb,
+			command_perm_str(request_handler[i].flag & 0777));
+	}
 
 	if (ldms_msg_is_enabled())
 		fprintf(fp, "msg_enable\n");
@@ -7203,6 +7399,18 @@ static int eperm_handler(ldmsd_req_ctxt_t reqc)
 	reqc->errcode = EPERM;
 	Snprintf(&reqc->line_buf, &reqc->line_len,
 			"Operation not permitted.");
+	ldmsd_send_req_response(reqc, reqc->line_buf);
+	return 0;
+}
+
+static int disabled_handler(ldmsd_req_ctxt_t reqc)
+{
+	reqc->errcode = EPERM;
+	Snprintf(&reqc->line_buf, &reqc->line_len,
+			"The command '%s' is disabled on this daemon.",
+			request_handler[reqc->req_id].perm_verb ?
+			request_handler[reqc->req_id].perm_verb :
+			ldmsd_req_id2str(reqc->req_id));
 	ldmsd_send_req_response(reqc, reqc->line_buf);
 	return 0;
 }
