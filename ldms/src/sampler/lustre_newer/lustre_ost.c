@@ -125,11 +125,8 @@ static void ost_destroy(struct lustre_target *ost, void *arg)
    have not seen, and delete any that we no longer see. */
 static void osts_refresh(lo_context_t ctxt)
 {
-	if (lustre_targets_refresh(&ctxt->ost_tree, OBDFILTER_PATH,
-				   ost_create, ost_destroy, ctxt) < 0) {
-		ovis_log(ctxt->base.log, OVIS_LDEBUG, "unable to open ost dir %s\n",
-			 OBDFILTER_PATH);
-	}
+	lustre_targets_refresh(&ctxt->base, &ctxt->ost_tree, OBDFILTER_PATH,
+			       ost_create, ost_destroy, ctxt);
 }
 
 static void osts_sample(lo_context_t ctxt)

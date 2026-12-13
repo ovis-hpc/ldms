@@ -43,7 +43,7 @@ int lustre_general_schema_init(struct lustre_general_schema *gs,
 void lustre_general_schema_fini(struct lustre_general_schema *gs,
 				struct lustre_base *base);
 
-/* Returns a new published set, or NULL with errno set */
+/* Returns a new published set, or NULL on failure */
 ldms_set_t lustre_general_create(struct lustre_general_schema *gs,
 				 struct lustre_base *base,
 				 const char *fs_name, const char *target_name);

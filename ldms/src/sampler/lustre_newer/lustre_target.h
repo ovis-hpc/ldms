@@ -52,11 +52,15 @@ typedef void (*lustre_target_destroy_fn)(struct lustre_target *target,
  * targets whose directory no longer exists are destroyed with
  * destroy_fn().
  *
- * Returns 0 on success, -1 with errno set if "dirpath" cannot be opened
- * (in which case the tree is unchanged), or the errno of the last
- * failed create_fn() call.
+ * A target that create_fn() fails to create is skipped, and creation
+ * will be retried on the next refresh.
+ *
+ * If "dirpath" cannot be opened the tree is left unchanged.  That is
+ * logged once, and not again until the directory has been opened
+ * successfully.
  */
-int lustre_targets_refresh(struct rbt *tree, const char *dirpath,
+void lustre_targets_refresh(struct lustre_base *base,
+			    struct rbt *tree, const char *dirpath,
 			   lustre_target_create_fn create_fn,
 			   lustre_target_destroy_fn destroy_fn,
 			   void *arg);

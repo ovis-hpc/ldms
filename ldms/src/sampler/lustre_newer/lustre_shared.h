@@ -7,6 +7,7 @@
 #ifndef __LUSTRE_SHARED_H
 #define __LUSTRE_SHARED_H
 
+#include <stdbool.h>
 #include <coll/rbt.h>
 #include "ldms.h"
 #include "ldmsd.h"
@@ -24,6 +25,7 @@ struct lustre_base {
 	char *cfg_name;
 	struct comp_id_data cid;
 	char producer_name[LDMS_PRODUCER_NAME_MAX];
+	bool dir_open_failure_logged; /* see lustre_targets_refresh() */
 };
 
 /* Initialize "base" for the plugin instance "handle".  Returns 0 or errno. */

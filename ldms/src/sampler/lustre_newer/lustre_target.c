@@ -80,19 +80,26 @@ void lustre_targets_destroy(struct rbt *tree,
 	}
 }
 
-int lustre_targets_refresh(struct rbt *tree, const char *dirpath,
-			   lustre_target_create_fn create_fn,
-			   lustre_target_destroy_fn destroy_fn,
-			   void *arg)
+void lustre_targets_refresh(struct lustre_base *base,
+			    struct rbt *tree, const char *dirpath,
+			    lustre_target_create_fn create_fn,
+			    lustre_target_destroy_fn destroy_fn,
+			    void *arg)
 {
 	struct dirent *dirent;
 	DIR *dir;
 	struct rbt new_tree;
-	int err = 0;
 
 	dir = opendir(dirpath);
-	if (dir == NULL)
-		return -1;
+	if (dir == NULL) {
+		if (!base->dir_open_failure_logged) {
+			ovis_log(base->log, OVIS_LDEBUG, "unable to open dir %s: %s\n",
+				 dirpath, STRERROR(errno));
+			base->dir_open_failure_logged = true;
+		}
+		return;
+	}
+	base->dir_open_failure_logged = false;
 
 	/* Make sure we have a target in new_tree for each currently
 	   existing directory.  We can find the targets cached in "tree"
@@ -112,12 +119,9 @@ int lustre_targets_refresh(struct rbt *tree, const char *dirpath,
 			target = lustre_target_from_rbn(rbn);
 			rbt_del(tree, rbn);
 		} else {
-			errno = 0;
 			target = create_fn(dirent->d_name, dirpath, arg);
-			if (target == NULL) {
-				err = errno;
-				continue;
-			}
+			if (target == NULL)
+				continue; /* retry on the next refresh */
 		}
 		rbt_ins(&new_tree, &target->tree_node);
 	}
@@ -129,6 +133,4 @@ int lustre_targets_refresh(struct rbt *tree, const char *dirpath,
 
 	/* copy new_tree into place over the old tree */
 	memcpy(tree, &new_tree, sizeof(struct rbt));
-
-	return err;
 }

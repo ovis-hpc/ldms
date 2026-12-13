@@ -150,9 +150,7 @@ static struct lustre_target *llite_create(const char *name, const char *basedir,
 							  llite->fs_name,
 							  llite->name);
 	if (llite->general_metric_set == NULL) {
-		int err = errno;
 		lustre_target_free(llite);
-		errno = err;
 		return NULL;
 	}
 
@@ -202,33 +200,18 @@ static const char *find_llite_path(lc_context_t ctxt)
         return NULL;
 }
 
-static int dir_once_log;
 /* List subdirectories in llite_path to get list of
    LLITE names.  Create targets for any LLITEs that we
    have not seen, and delete any that we no longer see. */
-static int llites_refresh(lc_context_t ctxt)
+static void llites_refresh(lc_context_t ctxt)
 {
 	const char *llite_path;
-	int err;
 
 	llite_path = find_llite_path(ctxt);
-	if (llite_path == NULL) {
-		return 0;
-	}
-
-	err = lustre_targets_refresh(&ctxt->llite_tree, llite_path,
-				     llite_create, llite_destroy, ctxt);
-	if (err < 0) {
-		if (!dir_once_log) {
-			ovis_log(ctxt->base.log, OVIS_LDEBUG, "unable to open llite dir %s\n",
-				 llite_path);
-			dir_once_log = 1;
-		}
-		return 0;
-	}
-	dir_once_log = 0;
-
-	return err;
+	if (llite_path == NULL)
+		return;
+	lustre_targets_refresh(&ctxt->base, &ctxt->llite_tree, llite_path,
+			       llite_create, llite_destroy, ctxt);
 }
 
 static void llites_sample(lc_context_t ctxt)
@@ -295,10 +278,10 @@ static int sample(ldmsd_plug_handle_t handle)
                 }
         }
 
-        int err = llites_refresh(ctxt);  /* running out of set memory is an error */
+        llites_refresh(ctxt);
         llites_sample(ctxt);
 
-        return err;
+        return 0;
 }
 
 static const char *usage(ldmsd_plug_handle_t handle)

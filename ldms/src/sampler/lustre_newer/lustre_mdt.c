@@ -133,11 +133,8 @@ static void mdt_destroy(struct lustre_target *mdt, void *arg)
    have not seen, and delete any that we no longer see. */
 static void mdts_refresh(lm_context_t ctxt)
 {
-	if (lustre_targets_refresh(&ctxt->mdt_tree, MDT_PATH,
-				   mdt_create, mdt_destroy, ctxt) < 0) {
-		ovis_log(ctxt->base.log, OVIS_LDEBUG, "unable to open mdt dir %s\n",
-			 MDT_PATH);
-	}
+	lustre_targets_refresh(&ctxt->base, &ctxt->mdt_tree, MDT_PATH,
+			       mdt_create, mdt_destroy, ctxt);
 }
 
 static void mdts_sample(lm_context_t ctxt)

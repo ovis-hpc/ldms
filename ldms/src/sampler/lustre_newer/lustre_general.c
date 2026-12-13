@@ -109,7 +109,6 @@ ldms_set_t lustre_general_create(struct lustre_general_schema *gs,
 {
         ldms_set_t set;
         int index;
-        int err;
         char instance_name[LDMS_PRODUCER_NAME_MAX+64];
 
         ovis_log(base->log, OVIS_LDEBUG, "lustre_general_create() %s\n", target_name);
@@ -117,10 +116,8 @@ ldms_set_t lustre_general_create(struct lustre_general_schema *gs,
                  base->producer_name, target_name);
         set = ldms_set_new(instance_name, gs->schema);
         if (set == NULL) {
-                err = errno;
                 ovis_log(base->log, OVIS_LERROR, "failed to create set %s: %s\n",
-                         instance_name, STRERROR(err));
-                errno = err;
+                         instance_name, STRERROR(errno));
                 return NULL;
         }
         ldms_set_producer_name_set(set, base->producer_name);
