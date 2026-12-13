@@ -574,21 +574,26 @@ AS_IF([test "x$enable_tx2mon" != xno],[
 AM_CONDITIONAL([HAVE_TX2MON], [test "x$HAVE_TX2MON" = xyes])
 AM_CONDITIONAL([ENABLE_TX2MON], [test "$enable_tx2mon" = "yes"])
 
+if test -z "$ENABLE_SOS_TRUE"; then
+	dnl store_sos needs sos. ENABLE_SOS is also turned on by
+	dnl --with-sos=<path>, so this makes a bad sos path an error too.
+	REQUIRE_SOS=1
+fi
 if test -z "$ENABLE_KOKKOS_TRUE"; then
 	dnl kokkos needs sos (not the storesos).
-	CHECK_SOS=1
+	REQUIRE_SOS=1
 fi
 if test -z "$ENABLE_DARSHAN_TRUE"; then
         dnl darshan needs sos (not the storesos).
-        CHECK_SOS=1
+        REQUIRE_SOS=1
 fi
 if test -z "$ENABLE_PROC_STREAMS_TRUE"; then
         dnl linux_proc_sampler stream stores need sos
-        CHECK_SOS=1
+        REQUIRE_SOS=1
 fi
 if test -z "$ENABLE_STORE_APP_TRUE"; then
-	dnl kokkos needs sos (not the storesos).
-	CHECK_SOS=1
+	dnl store_app needs sos (not the storesos).
+	REQUIRE_SOS=1
 fi
 
 dnl Other libraries
@@ -728,27 +733,31 @@ OPTION_DEFAULT_ENABLE([spank_subscriber], [ENABLE_SPANK_SUBSCRIBER], [Builds sam
 AC_CHECK_HEADER([linux/netlink.h], [have_netlink=yes], [have_netlink=no])
 AM_CONDITIONAL([HAVE_NETLINK], [test "x$have_netlink" = xyes])
 
-if test -z "$ENABLE_SOS_TRUE"; then
-	CHECK_SOS=1
-fi
-
-if test -n "$CHECK_SOS"; then
-	if test "x$WITH_SOS" != "xbuild"; then
+if test -n "$REQUIRE_SOS"; then
+	dnl WITH_SOS defaults to "build" when --with-sos is not given, but
+	dnl OPTION_WITH_OR_BUILD only sets up an in-tree staged sos when
+	dnl --enable-sos is also given. In every other case (e.g. only
+	dnl --enable-kokkos), sos must be found via --with-sos or the default
+	dnl system paths, so it has to be checked here.
+	if test "x$WITH_SOS" != "xbuild" -o "x$enable_sos" != "xyes"; then
 		OCFLAGS=$CFLAGS
+		OCPPFLAGS=$CPPFLAGS
 		CFLAGS=$SOS_INCDIR_FLAG
+		CPPFLAGS="$CPPFLAGS $SOS_INCDIR_FLAG"
 		AC_CHECK_HEADERS(sos/sos.h,
 			[],
-			AC_MSG_FAILURE([sos/sos.h not found])
+			[AC_MSG_FAILURE([sos/sos.h not found: required by --enable-sos, --enable-kokkos, --enable-darshan, --enable-proc-streams, or --enable-store-app. Use --with-sos=<prefix> if sos is not installed in a default location.])]
 		)
 		AC_CHECK_LIB( sos, sos_container_open,
 			[],
-			AC_MSG_FAILURE(libsos not found: required by either --enable-sos or --enable-kokkos),
+			[AC_MSG_FAILURE([libsos not found: required by --enable-sos, --enable-kokkos, --enable-darshan, --enable-proc-streams, or --enable-store-app. Use --with-sos=<prefix> if sos is not installed in a default location.])],
 			[ $SOS_LIB64DIR_FLAG $SOS_LIBDIR_FLAG ]
 		)
 		CFLAGS=$OCFLAGS
+		CPPFLAGS=$OCPPFLAGS
 		LIBS=""
 	else
-		AC_MSG_NOTICE([Using staged ovis-sos $OVIS_SOS_LIB64DIR_FLAG $OVIS_SOS_LIBDIR_FLAG])
+		AC_MSG_NOTICE([Using staged ovis-sos $SOS_LIB64DIR_FLAG $SOS_LIBDIR_FLAG])
 	fi
 fi
 if test -n "$SOS_LIB64DIR"; then
@@ -787,26 +796,6 @@ if test -z "$ENABLE_YAML_TRUE"; then
 		AC_MSG_ERROR([libyaml not found. please add --disable-yaml to disable yaml support.]))
 	dnl Reset LIBS variable.
 	LIBS=""
-fi
-
-if test -z "$ENABLE_SOS_TRUE"; then
-	if test "x$WITH_SOS" != "xbuild"; then
-		OCFLAGS=$CFLAGS
-		CFLAGS=$SOS_INCDIR_FLAG
-		AC_CHECK_HEADERS(sos/sos.h,
-			[],
-			AC_MSG_FAILURE([sos/sos.h not found])
-		)
-		AC_CHECK_LIB(sos, sos_container_open,
-			[],
-			AC_MSG_FAILURE(libsos not found: required by --enable-sos),
-			[ $SOS_LIB64DIR_FLAG $SOS_LIBDIR_FLAG ]
-		)
-		CFLAGS=$OCFLAGS
-		LIBS=""
-	else
-		AC_MSG_NOTICE([Using staged ovis-sos $OPVIS_SOS_LIB64DIR_FLAG $OVIS_SOS_LIBDIR_FLAG])
-	fi
 fi
 
 AC_ARG_ENABLE([python],
