@@ -62,7 +62,11 @@ struct req_str_id {
 };
 
 struct req_str_id req_str_id_table[] = {
-	/* This table need to be sorted by keyword for bsearch() */
+	/*
+	 * bsearch() requires this table to be sorted by keyword.
+	 * __ldmsd_request_util_init() sorts it at load time, but please
+	 * keep it in alphabetical order here for readability.
+	 */
 	{  "advertiser_add",      LDMSD_ADVERTISER_ADD_REQ  },
 	{  "advertiser_del",      LDMSD_ADVERTISER_DEL_REQ  },
 	{  "advertiser_start",    LDMSD_ADVERTISER_START_REQ  },
@@ -147,20 +151,20 @@ struct req_str_id req_str_id_table[] = {
 	{  "setgroup_del",       LDMSD_SETGROUP_DEL_REQ  },
 	{  "setgroup_ins",       LDMSD_SETGROUP_INS_REQ  },
 	{  "setgroup_rm",        LDMSD_SETGROUP_RM_REQ  },
+	{  "smplrp_add",         LDMSD_SMPLRP_ADD_REQ  },
+	{  "smplrp_del",         LDMSD_SMPLRP_DEL_REQ  },
+	{  "smplrp_start",       LDMSD_SMPLRP_START_REQ  },
+	{  "smplrp_stop",        LDMSD_SMPLRP_STOP_REQ  },
 	{  "start",              LDMSD_PLUGN_START_REQ  },
 	{  "stop",               LDMSD_PLUGN_STOP_REQ  },
-	{  "storage_threads",    LDMSD_STORAGE_THR_SET_REQ  },
 	{  "storage_queue",      LDMSD_STORAGE_MAX_Q_DEPTH_SET_REQ  },
+	{  "storage_threads",    LDMSD_STORAGE_THR_SET_REQ  },
 	{  "stream_client_dump", LDMSD_STREAM_CLIENT_DUMP_REQ  },
 	{  "stream_client_dump_reset", LDMSD_STREAM_CLIENT_DUMP_RESET_REQ },
 	{  "stream_disable",     LDMSD_STREAM_DISABLE_REQ  },
 	{  "stream_enable",      LDMSD_STREAM_ENABLE_REQ  },
 	{  "stream_status",      LDMSD_STREAM_STATUS_REQ  },
 	{  "stream_status_reset", LDMSD_STREAM_STATUS_RESET_REQ },
-	{  "smplrp_add",         LDMSD_SMPLRP_ADD_REQ  },
-	{  "smplrp_del",         LDMSD_SMPLRP_DEL_REQ  },
-	{  "smplrp_start",       LDMSD_SMPLRP_START_REQ  },
-	{  "smplrp_stop",        LDMSD_SMPLRP_STOP_REQ  },
 	{  "strgp_add",          LDMSD_STRGP_ADD_REQ  },
 	{  "strgp_del",          LDMSD_STRGP_DEL_REQ  },
 	{  "strgp_metric_add",   LDMSD_STRGP_METRIC_ADD_REQ  },
@@ -196,7 +200,11 @@ struct req_str_id req_str_id_table[] = {
 	{  "xprt_stats_reset", LDMSD_XPRT_STATS_RESET_REQ },
 };
 
-/* This table need to be sorted by keyword for bsearch() */
+/*
+ * bsearch() requires this table to be sorted by keyword.
+ * __ldmsd_request_util_init() sorts it at load time, but please
+ * keep it in alphabetical order here for readability.
+ */
 struct req_str_id attr_str_id_table[] = {
 	{  "advertiser_auth",   LDMSD_ATTR_AUTH  },
 	{  "advertiser_port",   LDMSD_ATTR_PORT  },
