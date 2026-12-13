@@ -15,7 +15,6 @@
 #include <stdint.h>
 #include <inttypes.h>
 #include "lustre_shared.h"
-#include "jobid_helper.h"
 
 /*
  * Find the osd directory that should contain simple stats files such

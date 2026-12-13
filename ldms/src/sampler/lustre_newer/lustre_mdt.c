@@ -20,8 +20,6 @@
 #include "lustre_mdt_job_stats.h"
 #include "lustre_shared.h"
 
-#define _GNU_SOURCE
-
 #define MDT_PATH "/proc/fs/lustre/mdt"
 
 static const char * const possible_osd_base_paths[] = {
@@ -31,8 +29,6 @@ static const char * const possible_osd_base_paths[] = {
 };
 
 struct mdt_data {
-	bool general_stats_enabled;
-	bool job_stats_enabled;
         char *fs_name;
         char *name;
         char *path;
@@ -162,7 +158,7 @@ static void mdts_refresh(lm_context_t ctxt)
 
         dir = opendir(MDT_PATH);
         if (dir == NULL) {
-                ovis_log(ctxt->log, OVIS_LDEBUG, "unable to open obdfilter dir %s\n",
+                ovis_log(ctxt->log, OVIS_LDEBUG, "unable to open mdt dir %s\n",
                        MDT_PATH);
                 return;
         }
@@ -273,7 +269,7 @@ static int sample(ldmsd_plug_handle_t handle)
 static const char *usage(ldmsd_plug_handle_t handle)
 {
 	ovis_log(ldmsd_plug_log_get(handle), OVIS_LDEBUG, "usage() called\n");
-	return  "config name=lutre_mdt\n";
+	return  "config name=lustre_mdt\n";
 }
 
 static int constructor(ldmsd_plug_handle_t handle)
@@ -289,7 +285,6 @@ static int constructor(ldmsd_plug_handle_t handle)
 	ctxt->general_stats_enabled = true;
 	ctxt->job_stats_enabled = true;
 	ctxt->log = ldmsd_plug_log_get(handle);
-	ctxt->plug_name = strdup(ldmsd_plug_name_get(handle));
 	ctxt->cfg_name = strdup(ldmsd_plug_cfg_name_get(handle));
         gethostname(ctxt->producer_name, sizeof(ctxt->producer_name));
         rbt_init(&ctxt->mdt_tree, string_comparator);
@@ -308,7 +303,6 @@ static void destructor(ldmsd_plug_handle_t handle)
 	mdt_job_stats_schema_fini(ctxt);
 
 	free(ctxt->cfg_name);
-	free(ctxt->plug_name);
 	free(ctxt);
 }
 

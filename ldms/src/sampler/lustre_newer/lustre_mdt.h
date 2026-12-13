@@ -16,7 +16,6 @@ typedef struct {
 	bool general_stats_enabled;
 	bool job_stats_enabled;
 	ovis_log_t log; /* owned by ldmsd, we do not free the log */
-	char *plug_name;
 	char *cfg_name;
 	struct comp_id_data cid;
 	char producer_name[LDMS_PRODUCER_NAME_MAX];

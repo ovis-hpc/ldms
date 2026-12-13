@@ -20,8 +20,6 @@
 #include "lustre_ost_job_stats.h"
 #include "lustre_shared.h"
 
-#define _GNU_SOURCE
-
 #define OBDFILTER_PATH "/proc/fs/lustre/obdfilter"
 
 static const char * const possible_osd_base_paths[] = {
@@ -286,7 +284,6 @@ static int constructor(ldmsd_plug_handle_t handle)
 	ctxt->general_stats_enabled = true;
 	ctxt->job_stats_enabled = true;
 	ctxt->log = ldmsd_plug_log_get(handle);
-	ctxt->plug_name = strdup(ldmsd_plug_name_get(handle));
 	ctxt->cfg_name = strdup(ldmsd_plug_cfg_name_get(handle));
 	gethostname(ctxt->producer_name, sizeof(ctxt->producer_name));
 	rbt_init(&ctxt->ost_tree, string_comparator);
@@ -305,7 +302,6 @@ static void destructor(ldmsd_plug_handle_t handle)
 	ost_job_stats_schema_fini(ctxt);
 
 	free(ctxt->cfg_name);
-	free(ctxt->plug_name);
 	free(ctxt);
 }
 

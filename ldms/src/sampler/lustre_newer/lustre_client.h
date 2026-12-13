@@ -14,7 +14,6 @@
 
 typedef struct {
 	ovis_log_t log; /* owned by ldmsd, we do not free the log */
-	char *plug_name;
 	char *cfg_name;
 	struct comp_id_data cid;
 	char producer_name[LDMS_PRODUCER_NAME_MAX];

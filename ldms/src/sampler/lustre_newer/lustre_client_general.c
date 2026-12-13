@@ -19,8 +19,6 @@
 
 static ldms_schema_t llite_general_schema;
 
-#define MAXNAMESIZE 64
-
 static char *llite_stats_uint64_t_entries[] = {
         "dirty_pages_hits",
         "dirty_pages_misses",

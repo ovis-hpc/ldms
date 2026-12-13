@@ -20,8 +20,6 @@
 #include "lustre_client_general.h"
 #include "jobid_helper.h"
 
-#define _GNU_SOURCE
-
 /* locations where llite stats might be found */
 static const char * const llite_paths[] = {
         "/sys/kernel/debug/lustre/llite",  /* lustre 2.12 and later */
@@ -321,7 +319,6 @@ static int constructor(ldmsd_plug_handle_t handle)
 		return ENOMEM;
 	}
 	ctxt->log = ldmsd_plug_log_get(handle);
-	ctxt->plug_name = strdup(ldmsd_plug_name_get(handle));
 	ctxt->cfg_name = strdup(ldmsd_plug_cfg_name_get(handle));
 	gethostname(ctxt->producer_name, sizeof(ctxt->producer_name));
 	rbt_init(&ctxt->llite_tree, string_comparator);
@@ -341,7 +338,6 @@ static void destructor(ldmsd_plug_handle_t handle)
 	llite_general_schema_fini(ctxt);
 	free(ctxt->test_path);
 	free(ctxt->cfg_name);
-	free(ctxt->plug_name);
 	free(ctxt);
 }
 
