@@ -334,12 +334,16 @@ def get_var_from_file(module_name, filepath):
 
     @return: A module of the name module_name
 
-    @see: imp.load_source
+    @see: importlib.machinery.SourceFileLoader
     """
-    import imp
-    f = open(filepath)
-    data = imp.load_source(module_name, '', f)
-    f.close()
+    import importlib.machinery
+    import importlib.util
+    import sys
+    loader = importlib.machinery.SourceFileLoader(module_name, filepath)
+    spec = importlib.util.spec_from_loader(module_name, loader)
+    data = importlib.util.module_from_spec(spec)
+    loader.exec_module(data)
+    sys.modules[module_name] = data
     return data
 
 class LDMSD(object):
