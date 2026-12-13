@@ -39,11 +39,13 @@ CONFIGURATION ATTRIBUTE SYNTAX
 
 **config**
    | name=<plugin_name> [producer=<name>] [component_id=<u64>]
+     [job_set=<name>] [mdc_timing=0] [auto_reset=0]
+     [uid=<user>] [gid=<group>] [perm=<octal>]
    | configuration line
 
    name=<plugin_name>
       |
-      | This MUST be lustre_mdc.
+      | The name given to the plugin instance with the load command.
 
    producer=<alternate host name>
       |
@@ -74,7 +76,15 @@ CONFIGURATION ATTRIBUTE SYNTAX
       |
       | Turn off the default behavior of resetting the counters when an
         overflow condition is detected. Reset is implemented by writing
-        0 to the corresponding /proc or /sys file.
+        0 to the corresponding /proc or /sys file. The counters of a
+        file are reset at most once per sample. If ldmsd lacks permission
+        to write the file, a warning is logged once and the overflowed
+        values are reported as they are.
+
+   uid=<user> gid=<group> perm=<octal number>
+      |
+      | Set the ownership and access permissions of the metric sets.
+        See :ref:`ldms_sampler_base(7) <ldms_sampler_base>`.
 
 SCHEMA
 ======
@@ -137,8 +147,6 @@ The lustre utility equivalent of this plugin is to inspect the output of
 ::
 
    lctl get_param -R mdc.*.stats lctl get_param -R mdc.*.md_stats
-
-Specifying instance=xxx as an option will be ignored.
 
 BUGS
 ====

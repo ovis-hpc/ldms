@@ -58,6 +58,7 @@ err:
 
 void lustre_target_free(struct lustre_target *target)
 {
+	free(target->timing_stats_path);
 	free(target->osd_path);
 	free(target->job_stats_path);
 	free(target->fs_name);

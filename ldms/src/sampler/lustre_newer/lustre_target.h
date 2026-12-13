@@ -22,6 +22,7 @@ struct lustre_target {
 	char *stats_path;     /* path of the target's stats file */
 	char *job_stats_path; /* only used by server targets */
 	char *osd_path;       /* only used by server targets */
+	char *timing_stats_path; /* only used by lustre_mdc */
 	ldms_set_t general_metric_set;
 	struct rbt job_stats; /* key is jobid; only used by server targets */
 	struct rbn tree_node; /* key is name */

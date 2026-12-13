@@ -9,20 +9,16 @@
 #define __LUSTRE_MDC_GENERAL_H
 
 #include "ldms.h"
-#include "ldmsd.h"
-#include "comp_id_helper.h"
-#include "sampler_base.h"
+#include "lustre_mdc.h"
 
-extern int mdc_auto_reset;
-int mdc_general_schema_is_initialized();
-int mdc_general_schema_init(const comp_id_t cid, int mdc_timing);
-void mdc_general_schema_fini();
-ldms_set_t mdc_general_create(const char *producer_name, const char *fs_name,
-				const char *mdc_name, const comp_id_t cid,
-				const struct base_auth *auth);
-void mdc_general_sample(const char *mdc_name, const char *md_stats_path,
-			const char *stats_path, ldms_set_t general_metric_set,
-			const int mdc_timing);
-void mdc_general_destroy(ldms_set_t set);
+int mdc_general_schema_is_initialized(void);
+int mdc_general_schema_init(lmdc_context_t ctxt);
+void mdc_general_schema_fini(lmdc_context_t ctxt);
+/* Returns a new published set, or NULL on failure */
+ldms_set_t mdc_general_create(lmdc_context_t ctxt, const char *fs_name,
+			      const char *mdc_name);
+void mdc_general_sample(lmdc_context_t ctxt, const char *mdc_name,
+			const char *md_stats_path, const char *timing_stats_path,
+			ldms_set_t set);
 
 #endif /* __LUSTRE_MDC_GENERAL_H */
