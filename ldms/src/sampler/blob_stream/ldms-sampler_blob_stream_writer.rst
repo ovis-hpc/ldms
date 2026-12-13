@@ -148,12 +148,13 @@ subscription policy currently available in the C stream API.
 
 The config operation may called at any time or repeated, though the use
 of rollover policies is recommended instead. Repeated configuration of
-rollover is silently ignored. The start and stop operations will start
-and stop storage of all streams.
+rollover is silently ignored. Storage of all streams begins when the
+plugin is configured and ends when it is terminated.
 
-The plugin appears in C code as a sampler plugin, since the storage
-policy and store plugin interfaces are set-oriented and no sets are
-involved here.
+The plugin is a generic plugin, since the storage policy and store plugin
+interfaces are set-oriented and no sets are involved here. It does not
+need to be started; a start or stop command for it is ignored with a
+deprecation warning.
 
 EXAMPLES
 ========
@@ -164,7 +165,6 @@ Within ldmsd_controller or a configuration file:
 
    load name=blob_stream_writer
    config name=blob_stream_writer path=/writer/streams container=${CLUSTER} stream=foo stream=slurm stream=kokkos
-   start name=name=blob_stream_writer
 
 Examining offsets in a shell:
 
