@@ -209,7 +209,7 @@ in-band. Each dictionary generates one **command_perm** command. See
 
    **perm**
       |
-      | One of "none", "user", "ug", or "all".
+      | One of "none", "user", "ug", "all", "user_noroot", or "ug_noroot".
 
 | e.g.
 | command_perm:

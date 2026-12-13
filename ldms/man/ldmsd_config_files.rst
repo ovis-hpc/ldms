@@ -264,6 +264,12 @@ program that uses the configuration protocol.
          The user and group that ldmsd runs as, and root.
       ``all``
          Any authenticated user.
+      ``user_noroot``
+         Only the user that ldmsd runs as. Root is not allowed, unless
+         ldmsd runs as root.
+      ``ug_noroot``
+         The user and group that ldmsd runs as. Root is not allowed, unless
+         ldmsd runs as root, or root is a member of ldmsd's group.
 
    Each command has a built-in default of ``ug`` or ``all``. **command_perm**
    replaces that default.
@@ -295,6 +301,16 @@ program that uses the configuration protocol.
    failover peer depends on (e.g. ``daemon_status``, ``prdcr_status``,
    ``failover_status``) breaks that tool.
 
+   ``user_noroot`` and ``ug_noroot`` are an exception to the LDMS rule that
+   root may access everything. They keep root out by default, e.g. to stop a
+   root user or a root-run script on any node in the authentication domain
+   from changing the daemon by mistake. They are not a strong security
+   boundary. Root can usually still act as the daemon's user, e.g. with
+   ``sudo -u``. With the **naive** plugin, the client chooses its own uid
+   and gid. With the **ovis** plugin, anyone with the shared secret can
+   claim any uid. Tools that query ldmsd as root, such as health checks
+   or monitoring scripts, get EPERM for these commands.
+
    **dump_cfg** writes the permissions that were set by **command_perm**.
 
    Example:
@@ -307,6 +323,8 @@ program that uses the configuration protocol.
       command_perm name=daemon_exit perm=user
       # Disable stream publishing over the network
       command_perm name=stream_publish perm=none
+      # Only the daemon's user, not root, may add producers
+      command_perm name=prdcr_add,prdcr_start,prdcr_stop perm=user_noroot
 
 IO Thread Pool
 ~~~~~~~~~~~~~~

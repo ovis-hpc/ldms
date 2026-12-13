@@ -420,6 +420,34 @@ FILE *fopen_perm(const char *path, const char *f_mode, int o_mode);
 int ovis_access_check(uid_t auid, gid_t agid, int acc,
 		      uid_t ouid, gid_t ogid, int perm);
 
+/** Do not give root (uid 0) access unconditionally. */
+#define OVIS_ACC_F_NOROOT 0x1
+
+/**
+ * \brief Object access check with flags
+ *
+ * The same as ::ovis_access_check(), except that \c flags may change the
+ * behavior of the check.
+ *
+ * If \c flags contains ::OVIS_ACC_F_NOROOT, root (uid 0) is checked against
+ * \c perm like any other user. Root then gets access only through the
+ * owner, group, or other bits, e.g. when \c ouid is 0, or when root is a
+ * member of \c ogid.
+ *
+ * \param auid  accessor's UID
+ * \param agid  accessor's GID
+ * \param acc   access bits (Unix mode 0777 style)
+ * \param ouid  object owner's UID
+ * \param ogid  object owner's GID
+ * \param perm  object's permission
+ * \param flags 0 or ::OVIS_ACC_F_NOROOT
+ *
+ * \retval 0 if \c acc is allowed.
+ * \retval EACCES if \c acc is not allowed.
+ */
+int ovis_access_check_flags(uid_t auid, gid_t agid, int acc,
+			    uid_t ouid, gid_t ogid, int perm, int flags);
+
 /**
  * \brief errno to string abbreviation.
  *
