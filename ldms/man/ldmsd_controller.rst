@@ -109,7 +109,7 @@ List the loaded plugin instances
 
    - This command has no attributes. -
 
-   It lists all loaded sampler and store plugin instances with the
+   It lists all loaded sampler, store and generic plugin instances with the
    following information:
 
    **Config Name**
@@ -123,7 +123,7 @@ List the loaded plugin instances
 
    **Type**
       |
-      | **sampler** or **store**, followed by **[M]** if the plugin
+      | **sampler**, **store** or **generic**, followed by **[M]** if the plugin
         supports multiple instances, or **[S]** if it does not
 
    **libpath**
@@ -226,6 +226,10 @@ Start a sampler plugin
         thread to work on. The default is 0 (i.e. share sampling
         threads).
 
+   Generic plugins are not scheduled. Calling **start** on a generic
+   plugin instance has no effect other than logging a deprecation
+   warning.
+
 Stop a sampler plugin
 ---------------------
 
@@ -234,6 +238,9 @@ Stop a sampler plugin
    **name** *name*
       |
       | The plugin name.
+
+   Calling **stop** on a generic plugin instance has no effect other
+   than logging a deprecation warning.
 
 AUTHENTICATION COMMAND SYNTAX
 =============================
@@ -765,7 +772,10 @@ Create a Storage Policy and open/create the storage instance.
 
    **plugin** *plugin*
       |
-      | The name of the storage backend.
+      | The name of the storage backend. If *plugin* is a generic
+        plugin instance, no storage policy is created and only a
+        deprecation warning is logged. The other **strgp_** commands
+        for that policy name likewise only log a deprecation warning.
 
    **[container** *container*\ **]**
       |

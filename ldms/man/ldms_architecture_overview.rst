@@ -656,64 +656,85 @@ EXTENSION POINTS
 A plugin is a shared library that exports one symbol,
 ``ldmsd_plugin_interface``: a ``struct ldmsd_sampler`` or ``struct ldmsd_store``
 whose ``.base`` (``struct ldmsd_plugin``) carries the type, flags and common
-entry points. The definitions are in ``ldms/src/ldmsd/ldmsd.h``; the helper API
-is in ``ldmsd_plug_api.h``.
+entry points, or, for a generic plugin (``LDMSD_PLUGIN_GENERIC``), a bare
+``struct ldmsd_plugin``. A generic plugin is neither scheduled to sample nor
+used by storage policies; it suits plugins that do all their work from
+``config()``, a message subscription or their own threads. The definitions
+are in ``ldms/src/ldmsd/ldmsd.h``; the helper API is in ``ldmsd_plug_api.h``.
 
 .. list-table::
    :header-rows: 1
-   :widths: 37 6 6 51
+   :widths: 34 6 6 6 48
 
    * - Entry point
      - Sampler
      - Storage
+     - Generic
      - Called when
    * - ``constructor(handle)``
+     - yes
      - yes
      - yes
      - ``load``; allocate per-instance context with ``ldmsd_plug_ctxt_set()``
    * - ``config(handle, kwl, avl)``
      - yes
      - yes
+     - yes
      - ``config``; samplers usually create their schema and sets here
    * - ``usage(handle)``
+     - yes
      - yes
      - yes
      - ``usage`` command; returns a constant string
    * - ``sample(handle)``
      - yes
      - —
+     - —
      - Each sampling interval
    * - ``open(handle, container, schema, metric_list)``
      - —
      - yes
+     - —
      - Without decomposition: the first time a matching set is attached while the policy runs; returns a store handle
    * - ``store(handle, sh, set, metric_ids, count)``
      - —
      - yes
+     - —
      - Without decomposition: each new snapshot, on a storage worker
    * - ``flush(handle, sh)``
      - —
      - yes
+     - —
      - After ``store()``, when the policy's ``flush`` interval has passed
    * - ``commit(handle, strgp, set, row_list, row_count)``
      - —
      - yes
+     - —
      - With decomposition: each new snapshot, on a storage worker
    * - ``close(handle, sh)``
      - —
      - yes
+     - —
      - Storage policy stop, or daemon exit
    * - ``stats_get(handle, strgp)``
      - —
      - optional
+     - —
      - Plugin-specific statistics for a storage policy
    * - ``destructor(handle)``
+     - yes
      - yes
      - yes
      - When the last reference to the instance is released (``term``, daemon exit)
 
 Set ``LDMSD_PLUGIN_MULTI_INSTANCE`` in ``.base.flags`` so several instances can
 load. Use ``ldmsd_plug_log_get(handle)`` for logging.
+
+The ``start`` and ``stop`` commands do nothing for a generic plugin instance
+except log a deprecation warning, so older configurations that still start a
+plugin that has since become generic keep working. Likewise, ``strgp_add``
+with a generic plugin creates no storage policy and only logs a deprecation
+warning, and the other ``strgp_*`` commands for that policy name do the same.
 
 **Sampler pattern.** In ``config``: build a schema (``ldms_schema_new``,
 ``ldms_schema_metric_add``, ``ldms_schema_meta_add``, and the record and list
