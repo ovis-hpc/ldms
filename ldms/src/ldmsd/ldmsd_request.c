@@ -377,6 +377,10 @@ static int smplrp_stop_handler(ldmsd_req_ctxt_t reqc);
 #define XNONE 0
 /* flag if config request modifies existing configuration */
 #define MOD 010000
+/* flag if root does not automatically pass the permission check */
+#define NOROOT 020000
+/* The flag bits that command_perm sets */
+#define COMMAND_PERM_MASK (0777 | NOROOT)
 
 static struct request_handler_entry request_handler[] = {
 	[LDMSD_EXAMPLE_REQ] = { LDMSD_EXAMPLE_REQ, example_handler, XALL },
@@ -1225,7 +1229,23 @@ int ldmsd_handle_request(ldmsd_req_ctxt_t reqc)
 		ldms_xprt_cred_get(ldms, &crd, NULL);
 		luid = crd.uid;
 		lgid = crd.gid;
-		if (0 != ldms_access_check(ldms, 0111, luid, lgid,
+		if (ent->flag & NOROOT) {
+			/* Root gets access only as the daemon's user or as
+			 * a member of the daemon's group. */
+			struct ldms_cred rmt;
+			ldms_xprt_cred_get(ldms, NULL, &rmt);
+			if (0 != ovis_access_check_flags(rmt.uid, rmt.gid,
+					0111, luid, lgid, ent->flag & 0111,
+					OVIS_ACC_F_NOROOT)) {
+				ovis_log(config_log, OVIS_LINFO,
+					 "Access denied to user %d:%d for "
+					 "'%s'%s.\n", rmt.uid, rmt.gid,
+					 ldmsd_req_id2str(reqc->req_id),
+					 rmt.uid == 0 ?
+					 " (root is not allowed)" : "");
+				return eperm_handler(reqc);
+			}
+		} else if (0 != ldms_access_check(ldms, 0111, luid, lgid,
 				ent->flag & 0111))
 			return eperm_handler(reqc);
 	}
@@ -6817,10 +6837,12 @@ extern int ev_thread_count;
 static const char *command_perm_str(int perm)
 {
 	switch (perm) {
-	case XNONE:	return "none";
-	case XUSER:	return "user";
-	case XUG:	return "ug";
-	case XALL:	return "all";
+	case XNONE:		return "none";
+	case XUSER:		return "user";
+	case XUG:		return "ug";
+	case XALL:		return "all";
+	case XUSER | NOROOT:	return "user_noroot";
+	case XUG | NOROOT:	return "ug_noroot";
 	}
 	return "unknown";
 }
@@ -6835,11 +6857,16 @@ static int command_perm_str2perm(const char *s)
 		return XUG;
 	if (0 == strcmp(s, "all"))
 		return XALL;
+	if (0 == strcmp(s, "user_noroot"))
+		return XUSER | NOROOT;
+	if (0 == strcmp(s, "ug_noroot"))
+		return XUG | NOROOT;
 	return -1;
 }
 
 /*
- * command_perm name=<verb>[,<verb>,...] perm=<none|user|ug|all>
+ * command_perm name=<verb>[,<verb>,...]
+ *              perm=<none|user|ug|all|user_noroot|ug_noroot>
  *
  * Set the in-band permission of one or more configuration commands.
  * This is only accepted from configuration files, and it is processed
@@ -6888,7 +6915,8 @@ static int command_perm_handler(ldmsd_req_ctxt_t reqc)
 	if (perm < 0) {
 		reqc->errcode = EINVAL;
 		Snprintf(&reqc->line_buf, &reqc->line_len,
-			 "Invalid perm '%s'. It must be one of none, user, ug, or all.",
+			 "Invalid perm '%s'. It must be one of none, user, "
+			 "ug, all, user_noroot, or ug_noroot.",
 			 perm_s);
 		goto send_reply;
 	}
@@ -6953,7 +6981,7 @@ static int command_perm_handler(ldmsd_req_ctxt_t reqc)
 	/* Apply. Nothing below can fail. */
 	for (i = 0; i < n; i++) {
 		ent = &request_handler[ids[i]];
-		ent->flag = (ent->flag & ~0777) | perm;
+		ent->flag = (ent->flag & ~COMMAND_PERM_MASK) | perm;
 		free(ent->perm_verb);
 		ent->perm_verb = verbs[i];
 		verbs[i] = NULL; /* now owned by ent */
@@ -7037,7 +7065,7 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 			continue;
 		fprintf(fp, "command_perm name=%s perm=%s\n",
 			request_handler[i].perm_verb,
-			command_perm_str(request_handler[i].flag & 0777));
+			command_perm_str(request_handler[i].flag & COMMAND_PERM_MASK));
 	}
 
 	if (ldms_msg_is_enabled())

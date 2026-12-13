@@ -3461,6 +3461,8 @@ class LdmsdCmdParser(Cmd.Cmd):
                      user - the daemon's user and root
                      ug   - the daemon's user, group, and root
                      all  - any authenticated user
+                     user_noroot - the daemon's user only, not root
+                     ug_noroot   - the daemon's user and group, not root
         """
         print("command_perm is only allowed in ldmsd configuration files.")
 

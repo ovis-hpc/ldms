@@ -1038,10 +1038,16 @@ out:
 int ovis_access_check(uid_t auid, gid_t agid, int acc,
 		      uid_t ouid, gid_t ogid, int perm)
 {
+	return ovis_access_check_flags(auid, agid, acc, ouid, ogid, perm, 0);
+}
+
+int ovis_access_check_flags(uid_t auid, gid_t agid, int acc,
+			    uid_t ouid, gid_t ogid, int perm, int flags)
+{
 	int macc = acc & perm;
 
-	/* root can do anything */
-	if (auid == 0)
+	/* root can do anything, unless OVIS_ACC_F_NOROOT is given */
+	if (auid == 0 && !(flags & OVIS_ACC_F_NOROOT))
 		return 0;
 
 	/* other */
