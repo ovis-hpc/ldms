@@ -21,7 +21,7 @@ install-sh
 ltmain.sh
 missing
 compile
-py-compile
+/config/py-compile
 /stamp-h1
 /SHA.txt
 

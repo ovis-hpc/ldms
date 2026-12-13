@@ -6,6 +6,9 @@ PY_INCLUDES = -I$(top_srcdir)/ldms/src/core \
 		-I$(top_builddir)/src
 
 pkgpythondir = ${pythondir}/ovis_ldms
+# configure picks util/py-compile if config/py-compile is too old for
+# Python >= 3.12 (it imports the removed "imp" module).
+py_compile = @LDMS_PY_COMPILE@
 pkgpython_PYTHON = __init__.py
 pkgpyexecdir = $(pkgpythondir)
 

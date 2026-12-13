@@ -1,0 +1,104 @@
+#!/bin/sh
+# py-compile - byte-compile Python modules at install time.
+#
+# This replaces the py-compile script that automake copies into config/,
+# when that script is too old. The copy shipped with automake <= 1.16.1
+# always imports the "imp" module, which was removed in Python 3.12, so
+# "make install" fails with "ModuleNotFoundError: No module named 'imp'".
+# automake 1.16.2 and later use importlib with Python 3.
+# configure checks config/py-compile and uses this script only if needed.
+# This version uses importlib, which is available in every Python version
+# that LDMS supports (>= 3.6).
+#
+# The command line is compatible with automake's py-compile:
+#
+#   py-compile [--basedir DIR] [--destdir DIR] FILES...
+#
+# --destdir  A leading path that is prepended to FILES to find them, but is
+#            not recorded in the byte-compiled files (e.g. $(DESTDIR)).
+# --basedir  A path that is prepended to FILES and is recorded in the
+#            byte-compiled files (e.g. the install directory).
+#
+# The Python interpreter is taken from the PYTHON environment variable.
+
+if [ -z "$PYTHON" ]; then
+	PYTHON=python3
+fi
+
+me=py-compile
+
+usage_error ()
+{
+	echo "$me: $*" >&2
+	echo "Try '$me --help' for more information." >&2
+	exit 1
+}
+
+basedir=
+destdir=
+while test $# -ne 0; do
+	case "$1" in
+	--basedir)
+		test $# -lt 2 && usage_error "option '--basedir' requires an argument"
+		basedir=$2
+		shift
+		;;
+	--destdir)
+		test $# -lt 2 && usage_error "option '--destdir' requires an argument"
+		destdir=$2
+		shift
+		;;
+	-h|--help)
+		echo "Usage: $me [--help] [--basedir DIR] [--destdir DIR] FILES..."
+		exit 0
+		;;
+	--)
+		shift
+		break
+		;;
+	-*)
+		usage_error "unrecognized option '$1'"
+		;;
+	*)
+		break
+		;;
+	esac
+	shift
+done
+
+if test $# -eq 0; then
+	usage_error "no files given"
+fi
+
+# The file names, base directory, and destination directory are passed to
+# Python as arguments, so they do not need any quoting in the Python code.
+compile_py='
+import sys, os, py_compile, importlib.util
+
+basedir, destdir = sys.argv[1], sys.argv[2]
+optimize = sys.flags.optimize
+
+for file in sys.argv[3:]:
+    path = os.path.join(basedir, file) if basedir else file
+    filepath = os.path.normpath(destdir + os.sep + path) if destdir else path
+    if not filepath.endswith(".py") or not os.path.exists(filepath):
+        continue
+    sys.stdout.write(file + " ")
+    sys.stdout.flush()
+    cfile = importlib.util.cache_from_source(filepath,
+                optimization=optimize if optimize else "")
+    py_compile.compile(filepath, cfile, path)
+sys.stdout.write("\n")
+'
+
+echo "Byte-compiling python modules..."
+"$PYTHON" -c "$compile_py" "$basedir" "$destdir" "$@" || exit $?
+
+# pypy does not use optimized byte-code files, and a failure here is not
+# fatal (the same as automake's py-compile).
+echo "Byte-compiling python modules (optimized versions)..."
+"$PYTHON" -O -c "
+import sys
+if hasattr(sys, 'pypy_translation_info'):
+    sys.exit(0)
+$compile_py" "$basedir" "$destdir" "$@" 2>/dev/null || :
