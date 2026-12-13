@@ -58,6 +58,7 @@ import sys
 import os
 import json
 import re
+import shlex
 from datetime import datetime
 import math
 
@@ -341,30 +342,45 @@ class LdmsdCmdParser(Cmd.Cmd):
         """
         arg = self.handle_args('source', arg)
         if arg:
-            script = open(arg['path'], 'r', encoding = 'utf-8')
-            self.read_none_tty(script)
-            for cmd in script:
-                self.onecmd(cmd)
-            script.close()
+            self.source_file(arg['path'])
+
+    def source_file(self, path):
+        """
+        Parse commands from the file at path as if they were entered
+        on the console.
+        """
+        script = open(path, 'r', encoding = 'utf-8')
+        self.read_none_tty(script)
+        for cmd in script:
+            self.onecmd(cmd)
+        script.close()
 
     def do_script(self, arg):
         """
         Execute the given executable file and submit the resulting configuration to LDMSD
         Example:
-            script /path/to/executable
+            script path=/path/to/executable
 
         Parameters:
         path  - the executable file path
         """
         arg = self.handle_args('script', arg)
         if arg:
-            exit_code, out, err = ldmsd_util.sh_exec(arg['path'])
-            if exit_code != 0:
-                self.fmt_resp(exit_code, f"Script exited with code {exit_code} and error: {err}")
-                return
-            cfg = out.split("\n")
-            for cmd in cfg:
-                self.onecmd(cmd)
+            self.script_file(arg['path'])
+
+    def script_file(self, path):
+        """
+        Execute the executable file at path and submit the resulting
+        configuration to LDMSD.
+        """
+        exit_code, out, err = ldmsd_util.sh_exec(shlex.quote(path))
+        if exit_code != 0:
+            err = err.decode('utf-8', errors='replace')
+            self.fmt_resp(exit_code, f"Script exited with code {exit_code} and error: {err}")
+            return
+        cfg = out.decode('utf-8').split("\n")
+        for cmd in cfg:
+            self.onecmd(cmd)
 
     def do_usage(self, arg):
         """List the usage of the plugins loaded on the server.
@@ -4119,9 +4135,9 @@ if __name__ == "__main__":
 
         if Args.source is not None or Args.script is not None or Args.cmd is not None:
             if Args.source is not None:
-                CMD_PARSER.do_source(Args.source)
+                CMD_PARSER.source_file(Args.source)
             if Args.script is not None:
-                CMD_PARSER.do_script(Args.script)
+                CMD_PARSER.script_file(Args.script)
             if Args.cmd is not None:
                 CMD_PARSER.onecmd(Args.cmd)
             CMD_PARSER.do_quit(None)
