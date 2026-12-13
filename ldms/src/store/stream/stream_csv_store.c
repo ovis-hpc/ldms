@@ -1496,12 +1496,10 @@ static void destructor(ldmsd_plug_handle_t handle)
 	return;
 }
 
-struct ldmsd_store ldmsd_plugin_interface = {
-	.base = {
-		.type = LDMSD_PLUGIN_STORE,
-		.config = config,
-		.usage = usage,
-		.constructor = constructor,
-		.destructor = destructor,
-	},
+struct ldmsd_plugin ldmsd_plugin_interface = {
+	.type = LDMSD_PLUGIN_GENERIC,
+	.config = config,
+	.usage = usage,
+	.constructor = constructor,
+	.destructor = destructor,
 };
