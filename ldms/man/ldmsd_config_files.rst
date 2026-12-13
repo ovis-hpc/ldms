@@ -245,6 +245,69 @@ the kernel metric file.
 
    No Parameters
 
+**command_perm** sets which users may run configuration commands in-band,
+i.e. over the network from **ldmsd_controller**, **ldmsctl**, or another
+program that uses the configuration protocol.
+
+   name=NAME[,NAME,...]
+      A comma-separated list of configuration command names, e.g.
+      ``prdcr_status,set_stats``.
+
+   perm=PERM
+      One of:
+
+      ``none``
+         The command is disabled. No in-band user may run it, including root.
+      ``user``
+         Only the user that ldmsd runs as, and root.
+      ``ug``
+         The user and group that ldmsd runs as, and root.
+      ``all``
+         Any authenticated user.
+
+   Each command has a built-in default of ``ug`` or ``all``. **command_perm**
+   replaces that default.
+
+   **command_perm** is only accepted in configuration files. ldmsd processes
+   it at start-up, before in-band configuration is enabled. If it is sent
+   in-band, the reply is EPERM. Permissions apply only to in-band
+   requests. Commands in configuration files are not checked, so a
+   command disabled with ``perm=none`` may still be used in a configuration
+   file.
+
+   ldmsd checks every name on the line before it applies any change. If
+   any name is unknown, or is an internal request, the command fails and no
+   permissions are changed. **command_perm** cannot change its own
+   permission.
+
+   Some commands have more than one name, and those names share one
+   permission. Setting the permission of one changes the others too:
+   ``daemon``/``daemon_status``, ``exit``/``daemon_exit``,
+   ``memory``/``set_memory``, ``prdcr_del``/``bridge_del``,
+   ``prdcr_start``/``bridge_start``, ``prdcr_stop``/``bridge_stop``, and
+   ``log_level``/``loglevel``.
+
+   Be careful with ``all``. With the **none** authentication plugin, any
+   process that can reach the listening port is treated as authenticated.
+   Setting ``all`` on a command that changes the daemon's configuration
+   (e.g. ``prdcr_add``) lets any such user change it. ldmsd logs a warning
+   when this happens. Disabling a command that a monitoring tool or a
+   failover peer depends on (e.g. ``daemon_status``, ``prdcr_status``,
+   ``failover_status``) breaks that tool.
+
+   **dump_cfg** writes the permissions that were set by **command_perm**.
+
+   Example:
+
+   ::
+
+      # Let any authenticated user query status
+      command_perm name=prdcr_status,updtr_status,strgp_status perm=all
+      # Only the daemon's user may stop the daemon
+      command_perm name=daemon_exit perm=user
+      # Disable stream publishing over the network
+      command_perm name=stream_publish perm=none
+
 IO Thread Pool
 ~~~~~~~~~~~~~~
 
