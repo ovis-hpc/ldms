@@ -229,7 +229,10 @@ static int config(ldmsd_plug_handle_t handle,
                         return EINVAL;
 		}
 	}
-	comp_id_helper_config(avl, &ctxt->cid);
+	if (comp_id_helper_config(avl, &ctxt->cid)) {
+		ovis_log(ctxt->log, OVIS_LERROR, "value of component_id= is invalid.\n");
+		return EINVAL;
+	}
 	if (av_idx_of(kwl, "general_stats_disable") != -1) {
 		ctxt->general_stats_enabled = false;
 	}

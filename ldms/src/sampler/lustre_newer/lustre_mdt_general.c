@@ -152,6 +152,11 @@ ldms_set_t mdt_general_create(lm_context_t ctxt,
         snprintf(instance_name, sizeof(instance_name), "%s/%s",
                  ctxt->producer_name, mdt_name);
         set = ldms_set_new(instance_name, mdt_general_schema);
+        if (set == NULL) {
+                ovis_log(ctxt->log, OVIS_LERROR, "failed to create set %s: %s\n",
+                         instance_name, STRERROR(errno));
+                return NULL;
+        }
         ldms_set_producer_name_set(set, ctxt->producer_name);
         index = ldms_metric_by_name(set, "fs_name");
         ldms_metric_array_set_str(set, index, fs_name);
