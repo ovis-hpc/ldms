@@ -427,7 +427,9 @@ AC_ARG_WITH(
 		[Specify $1 path @<:@default=in build tree@:>@]
 	),
 	[WITH_]m4_translit([$1], [-+.a-z], [___A-Z])[=$withval
-	 AM_CONDITIONAL([ENABLE_]m4_translit([$1], [-+.a-z], [___A-Z])[], [true])
+	 dnl --with-FEATURE=no must not imply --enable-FEATURE
+	 AS_IF([test "x$withval" != "xno"],
+	       [AM_CONDITIONAL([ENABLE_]m4_translit([$1], [-+.a-z], [___A-Z])[], [true])])
 	],
 	[WITH_]m4_translit([$1], [-+.a-z], [___A-Z])[=build]
 )
