@@ -17,7 +17,7 @@
 #include "config.h"
 #include "lustre_mdt.h"
 #include "lustre_mdt_general.h"
-#include "lustre_mdt_job_stats.h"
+#include "lustre_job_stats.h"
 #include "lustre_shared.h"
 
 #define MDT_PATH "/proc/fs/lustre/mdt"
@@ -26,6 +26,36 @@ static const char * const possible_osd_base_paths[] = {
 	"/sys/fs/lustre", /* at least lustre >= 1.15 (probably >= 1.12) */
 	"/proc/fs/lustre", /* older lustre */
 	NULL
+};
+
+static const char * const job_stats_uint64_t_entries[] = {
+        "snapshot_time",
+        "open",
+        "close",
+        "mknod",
+        "link",
+        "unlink",
+        "mkdir",
+        "rmdir",
+        "rename",
+        "getattr",
+        "setattr",
+        "getxattr",
+        "setxattr",
+        "statfs",
+        "sync",
+        "samedir_rename",
+        "crossdir_rename",
+        "read_bytes_sum",
+        "write_bytes_sum",
+        "punch",
+        NULL
+};
+
+static struct lustre_job_stats_schema job_stats_schema = {
+	.schema_name = "lustre_mdt_job_stats",
+	.target_type = "mdt",
+	.u64_entries = job_stats_uint64_t_entries,
 };
 
 struct mdt_data {
@@ -109,7 +139,7 @@ static void mdt_destroy(lm_context_t ctxt, struct mdt_data *mdt)
 		mdt_general_destroy(ctxt, mdt->general_metric_set);
 	}
 	if (ctxt->job_stats_enabled) {
-		mdt_job_stats_destroy(ctxt, &mdt->job_stats);
+		lustre_job_stats_destroy(&ctxt->base, &mdt->job_stats);
 	}
         free(mdt->osd_path);
         free(mdt->fs_name);
@@ -202,9 +232,9 @@ static void mdts_sample(lm_context_t ctxt)
 					   mdt->general_metric_set);
 		}
 		if (ctxt->job_stats_enabled) {
-			mdt_job_stats_sample(ctxt,
-					     mdt->fs_name, mdt->name,
-					     mdt->job_stats_path, &mdt->job_stats);
+			lustre_job_stats_sample(&job_stats_schema, &ctxt->base,
+						mdt->fs_name, mdt->name,
+						mdt->job_stats_path, &mdt->job_stats);
 		}
         }
 }
@@ -242,8 +272,8 @@ static int sample(ldmsd_plug_handle_t handle)
                 }
         }
         if (ctxt->job_stats_enabled
-	    && mdt_job_stats_schema_is_initialized() < 0) {
-                if (mdt_job_stats_schema_init(ctxt) < 0) {
+	    && job_stats_schema.schema == NULL) {
+                if (lustre_job_stats_schema_init(&job_stats_schema, &ctxt->base) < 0) {
                         ovis_log(ctxt->base.log, OVIS_LERROR, "job stats schema create failed\n");
                         return ENOMEM;
                 }
@@ -290,7 +320,7 @@ static void destructor(ldmsd_plug_handle_t handle)
 	ovis_log(ctxt->base.log, OVIS_LDEBUG, "destructor() called\n");
 	mdts_destroy(ctxt);
 	mdt_general_schema_fini(ctxt);
-	mdt_job_stats_schema_fini(ctxt);
+	lustre_job_stats_schema_fini(&job_stats_schema, &ctxt->base);
 
 	lustre_base_fini(&ctxt->base);
 	free(ctxt);

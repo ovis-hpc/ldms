@@ -17,7 +17,7 @@
 #include "config.h"
 #include "lustre_ost.h"
 #include "lustre_ost_general.h"
-#include "lustre_ost_job_stats.h"
+#include "lustre_job_stats.h"
 #include "lustre_shared.h"
 
 #define OBDFILTER_PATH "/proc/fs/lustre/obdfilter"
@@ -26,6 +26,29 @@ static const char * const possible_osd_base_paths[] = {
 	"/sys/fs/lustre", /* at least lustre >= 1.15 (probably >= 1.12) */
 	"/proc/fs/lustre", /* older lustre */
 	NULL
+};
+
+static const char * const job_stats_uint64_t_entries[] = {
+        "snapshot_time",
+        "read_bytes_sum",
+        "write_bytes_sum",
+        "getattr",
+        "setattr",
+        "punch",
+        "sync",
+        "destroy",
+        "create",
+        "statfs",
+        "get_info",
+        "set_info",
+        "quotactl",
+        NULL
+};
+
+static struct lustre_job_stats_schema job_stats_schema = {
+	.schema_name = "lustre_ost_job_stats",
+	.target_type = "ost",
+	.u64_entries = job_stats_uint64_t_entries,
 };
 
 struct ost_data {
@@ -109,7 +132,7 @@ static void ost_destroy(lo_context_t ctxt, struct ost_data *ost)
 		ost_general_destroy(ctxt, ost->general_metric_set);
 	}
 	if (ctxt->job_stats_enabled) {
-		ost_job_stats_destroy(ctxt, &ost->job_stats);
+		lustre_job_stats_destroy(&ctxt->base, &ost->job_stats);
 	}
         free(ost->osd_path);
         free(ost->fs_name);
@@ -202,8 +225,9 @@ static void osts_sample(lo_context_t ctxt)
 					   ost->general_metric_set);
 		}
 		if (ctxt->job_stats_enabled) {
-			ost_job_stats_sample(ctxt, ost->fs_name, ost->name,
-					     ost->job_stats_path, &ost->job_stats);
+			lustre_job_stats_sample(&job_stats_schema, &ctxt->base,
+						ost->fs_name, ost->name,
+						ost->job_stats_path, &ost->job_stats);
 		}
         }
 }
@@ -241,8 +265,8 @@ static int sample(ldmsd_plug_handle_t handle)
                 }
         }
         if (ctxt->job_stats_enabled
-	    && ost_job_stats_schema_is_initialized() < 0) {
-                if (ost_job_stats_schema_init(ctxt) < 0) {
+	    && job_stats_schema.schema == NULL) {
+                if (lustre_job_stats_schema_init(&job_stats_schema, &ctxt->base) < 0) {
                         ovis_log(ctxt->base.log, OVIS_LERROR, "job stats schema create failed\n");
                         return ENOMEM;
                 }
@@ -289,7 +313,7 @@ static void destructor(ldmsd_plug_handle_t handle)
 	ovis_log(ctxt->base.log, OVIS_LDEBUG, "term() called\n");
 	osts_destroy(ctxt);
 	ost_general_schema_fini(ctxt);
-	ost_job_stats_schema_fini(ctxt);
+	lustre_job_stats_schema_fini(&job_stats_schema, &ctxt->base);
 
 	lustre_base_fini(&ctxt->base);
 	free(ctxt);
