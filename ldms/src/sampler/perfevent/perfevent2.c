@@ -2423,6 +2423,9 @@ static void init_once()
 	char *line = NULL;
 	size_t line_sz;
 	jbuf_t jbuf = NULL;
+	char *perfdb = NULL;
+	const char *tmpdir;
+	int fd = -1;
 
 	sz = readlink("/proc/self/exe", dir, sizeof(dir)-1);
 	dir[sz] = '\0';
@@ -2440,10 +2443,22 @@ static void init_once()
 	c = strrchr(dir, '/');
 	if (c)
 		*c = 0;
-	char *perfdb = tempnam(NULL, NULL);
-	if (!perfdb) {
+	tmpdir = getenv("TMPDIR");
+	if (!tmpdir || !*tmpdir)
+		tmpdir = "/tmp";
+	rc = asprintf(&perfdb, "%s/ldms-perfdb-XXXXXX", tmpdir);
+	if (rc < 0) {
+		perfdb = NULL;
 		ovis_log(NULL, OVIS_LERROR,
-			"tempnam() error: %d\n", errno);
+			"%s:%d Memory allocation failure\n", __func__, __LINE__);
+		goto out;
+	}
+	fd = mkstemp(perfdb);
+	if (fd < 0) {
+		ovis_log(NULL, OVIS_LERROR,
+			"mkstemp(\"%s\") error: %d\n", perfdb, errno);
+		free(perfdb);
+		perfdb = NULL;
 		goto out;
 	}
 	rc = asprintf(&cmd, "%s/%s -o %s", dir, "bin/ldms-perfdb-gen -P", perfdb);
@@ -2455,12 +2470,13 @@ static void init_once()
 			"system(\"%s\") error: %d\n", cmd, rc);
 		goto out;
 	}
-	pf = fopen(perfdb, "r");
+	pf = fdopen(fd, "r");
 	if (!pf) {
 		ovis_log(NULL, OVIS_LERROR,
 			"Cannot open perfdb file '%s': %d\n", perfdb, errno);
 		goto out;
 	}
+	fd = -1; /* now owned by pf */
 	jbuf = jbuf_new();
 	while ((sz = getline(&line, &line_sz, pf)) > 0) {
 		jbuf = jbuf_append_str(jbuf, line);
@@ -2486,6 +2502,8 @@ out:
 	free(cmd);
 	if (pf)
 		fclose(pf);
+	if (fd >= 0)
+		close(fd);
 	if (perfdb)
 		unlink(perfdb);
 	free(perfdb);
