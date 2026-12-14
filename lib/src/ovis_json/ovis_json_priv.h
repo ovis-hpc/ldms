@@ -110,4 +110,11 @@ struct json_doc_s {
 
 #define JSON_ENTITY_CACHE_BUMP	128
 
+/*
+ * Type assigned to an entity when it is returned to the document's
+ * cache. It is not a valid enum json_value_e value, so a freed entity is
+ * never mistaken for a live one.
+ */
+#define JSON_ENTITY_FREE	((enum json_value_e)-1)
+
 #endif
