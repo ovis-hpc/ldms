@@ -71,9 +71,10 @@ only for the user that **ldmsd** runs as, and not for root unless **ldmsd**
 runs as root. Read-only queries are allowed for the user and group that
 **ldmsd** runs as, and for root. A few, e.g. **version**, are allowed for
 any authenticated user, and the start-up commands, e.g. **listen** and
-**env**, are disabled in-band. A system administrator can change a
-command's permission with the **command_perm** configuration file command
-(see :ref:`ldmsd_config_files(7) <ldmsd_config_files>`).
+**env**, are disabled in-band. A system administrator can change a command's
+permission with the **command_perm** configuration file command. See
+:ref:`ldmsd_command_perm(7) <ldmsd_command_perm>` for the permission of
+every command.
 
 SEE ALSO
 ========
