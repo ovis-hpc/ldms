@@ -13,6 +13,16 @@
 #define OVIS_JSON_EOF 0
 #endif
 
+/*
+ * Return the character at input[pos], or '\0' if pos is beyond the end
+ * of the input. The input buffer is not required to be '\0' terminated,
+ * so all reads must go through this or be otherwise bounds checked.
+ */
+static inline char peek(const char *input, size_t input_len, size_t pos)
+{
+	return pos < input_len ? input[pos] : '\0';
+}
+
 static int
 big__string(json_doc_t doc, json_entity_t *p_entity,
 	    char *input, size_t input_len, json_lexer_state_t st)
@@ -22,20 +32,21 @@ big__string(json_doc_t doc, json_entity_t *p_entity,
 	char *src = &input[st->buf_pos+1];
 	rem = input_len - st->buf_pos - 1;
 	tok_sz = 0;
-	for (ch = *src; tok_sz < rem; ch = *src) {
+	while (tok_sz < rem) {
+		ch = *src;
 		if (ch == '"' || ch == '\n' || ch == '\0')
 			break;
 		tok_sz++;
 		src++;
 		if (ch != '\\')
 			continue;
-		tok_sz++;
-		src++;
 		/* Handle escaped '"' */
 		if (tok_sz >= rem)
 			goto eof;
+		tok_sz++;
+		src++;
 	}
-	if (ch != '"') {
+	if (tok_sz >= rem || *src != '"') {
 		/* This is the case where the string is not terminated */
 		goto eof;
 	}
@@ -68,7 +79,8 @@ parse_string(json_doc_t doc, json_entity_t *p_entity,
 	rem = input_len - st->buf_pos - 1;
 	src = &input[st->buf_pos+1];
 	tok_sz = 0;
-	for (ch = *src; tok_sz < rem; ch = *src) {
+	while (tok_sz < rem) {
+		ch = *src;
 		if (ch == '"' || ch == '\n' || ch == '\0')
 			break;
 
@@ -82,12 +94,14 @@ parse_string(json_doc_t doc, json_entity_t *p_entity,
 		str->value.str_.str_len ++;
 		if (ch == '\\') {
 			/* Handle escaped '"' */
+			if (tok_sz >= rem)
+				goto eof;
 			tok_sz ++;
 			*s++ = *src++;
 			str->value.str_.str_len ++;
 		}
 	}
-	if (ch != '"') {
+	if (tok_sz >= rem || *src != '"') {
 		/* This is the case where the string is not terminated
 		 * or too big to fit in the allocated size */
 		goto eof;
@@ -114,7 +128,7 @@ int ovis_json_lex(json_entity_t *p_entity, json_doc_t doc,
 		return OVIS_JSON_EOF;
 
 	/* Skip whitespace */
-	for (; input[st->buf_pos] != '\0' && isspace(input[st->buf_pos]);
+	for (; isspace(peek(input, input_len, st->buf_pos));
 	     st->buf_pos++, st->line_loc++) {
 		if (input[st->buf_pos] == '\n') {
 			st->line_no++;
@@ -124,7 +138,7 @@ int ovis_json_lex(json_entity_t *p_entity, json_doc_t doc,
 	if (st->buf_pos >= input_len)
 		return OVIS_JSON_EOF;
 
-	char ch = input[st->buf_pos];
+	char ch = peek(input, input_len, st->buf_pos);
 	long jint;
 	double jfloat;
 	int start = st->buf_pos;
@@ -153,17 +167,17 @@ int ovis_json_lex(json_entity_t *p_entity, json_doc_t doc,
 	if (ch == '-') {
 		sign = -1;
 		st->buf_pos += 1;
-		ch = input[st->buf_pos];
+		ch = peek(input, input_len, st->buf_pos);
 	} else if (ch == '+') {
 		st->buf_pos += 1;
-		ch = input[st->buf_pos];
+		ch = peek(input, input_len, st->buf_pos);
 	} else if (!isdigit(ch)) {
 		goto keyword;
 	}
 	jint = 0;
 	while (isdigit(ch)) {
 		jint = (jint * 10) + (long)(ch - '0');
-		ch = input[++st->buf_pos];
+		ch = peek(input, input_len, ++st->buf_pos);
 	}
 	if (ch != '.' && ch != 'e' && ch != 'E') {
 		/* Integer */
@@ -179,25 +193,25 @@ int ovis_json_lex(json_entity_t *p_entity, json_doc_t doc,
 		jfloat = (double)jint;
 		if (ch == '.') {
 			st->buf_pos++;
-			ch = input[st->buf_pos];
+			ch = peek(input, input_len, st->buf_pos);
 			while (isdigit(ch)) {
 				jfloat += (double)(ch - '0') / divisor;
 				divisor *= 10.0;
 				st->buf_pos ++;
-				ch = input[st->buf_pos];
+				ch = peek(input, input_len, st->buf_pos);
 			}
 		}
 		double exp;
 		if (ch == 'e' || ch == 'E') {
 			st->buf_pos++;
-			ch = input[st->buf_pos];
+			ch = peek(input, input_len, st->buf_pos);
 			if (ch == '-') {
 				st->buf_pos++;
-				ch = input[st->buf_pos];
+				ch = peek(input, input_len, st->buf_pos);
 				sign = -1;
 			} else if (ch == '+') {
 				st->buf_pos++;
-				ch = input[st->buf_pos];
+				ch = peek(input, input_len, st->buf_pos);
 			}
 			divisor = 10.0;
 			exp = 0.0;
@@ -206,14 +220,14 @@ int ovis_json_lex(json_entity_t *p_entity, json_doc_t doc,
 					exp += (double)(ch - '0') * divisor;
 					divisor *= 10.0;
 					st->buf_pos ++;
-					ch = input[st->buf_pos];
+					ch = peek(input, input_len, st->buf_pos);
 				}
 			} else {
 				while (isdigit(ch)) {
 					exp += (double)(ch - '0') / divisor;
 					divisor *= 10.0;
 					st->buf_pos ++;
-					ch = input[st->buf_pos];
+					ch = peek(input, input_len, st->buf_pos);
 				}
 			}
 			jfloat *= exp;
@@ -227,7 +241,8 @@ int ovis_json_lex(json_entity_t *p_entity, json_doc_t doc,
 keyword:
 	switch (ch) {
 	case 't':
-		if (0 == strncmp(&input[st->buf_pos], "true", 4)) {
+		if (input_len - st->buf_pos >= 4 &&
+		    0 == memcmp(&input[st->buf_pos], "true", 4)) {
 			st->buf_pos += 4;
 			st->line_loc += 4;
 			*p_entity = json_bool_new(doc, 1);
@@ -236,7 +251,8 @@ keyword:
 		}
 		break;
 	case 'f':
-		if (0 == strncmp(&input[st->buf_pos], "false", 5)) {
+		if (input_len - st->buf_pos >= 5 &&
+		    0 == memcmp(&input[st->buf_pos], "false", 5)) {
 			st->buf_pos += 5;
 			st->line_loc += 5;
 			*p_entity = json_bool_new(doc, 0);
@@ -245,7 +261,8 @@ keyword:
 		}
 		break;
 	case 'n':
-		if (0 == strncmp(&input[st->buf_pos], "null", 4)) {
+		if (input_len - st->buf_pos >= 4 &&
+		    0 == memcmp(&input[st->buf_pos], "null", 4)) {
 			st->buf_pos += 4;
 			st->line_loc += 4;
 			*p_entity = json_null_new(doc);
