@@ -7017,6 +7017,15 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 	int rc;
 	int i;
 	char hostname[128], port_no[32];
+
+	/* The file name comes from the transport that the request came in on */
+	if (LDMSD_CFG_TYPE_LDMS != reqc->xprt->type) {
+		rc = EINVAL;
+		reqc->errcode = EINVAL;
+		Snprintf(&reqc->line_buf, &reqc->line_len,
+			 "dump_cfg is not allowed in configuration files.");
+		goto send_reply;
+	}
 	rc = ldms_xprt_names(reqc->xprt->ldms.ldms, hostname, sizeof(hostname), port_no, sizeof(port_no),
 				NULL, 0, NULL, 0, NI_NAMEREQD | NI_NUMERICSERV);
 	reqc->errcode = 0;
@@ -8858,6 +8867,15 @@ static int stream_subscribe_handler(ldmsd_req_ctxt_t reqc)
 	char _buff[sizeof(struct __RSE_key_s) + 256]; /* should be enough for stream name */
 	struct __RSE_key_s *key = (void*)_buff;
 
+	stream_name = NULL;
+	/* The stream is forwarded to the transport the request came in on */
+	if (LDMSD_CFG_TYPE_LDMS != reqc->xprt->type) {
+		reqc->errcode = EINVAL;
+		cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
+				"subscribe is not allowed in configuration "
+				"files.");
+		goto send_reply;
+	}
 	stream_name = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_NAME);
 	if (!stream_name) {
 		reqc->errcode = EINVAL;
