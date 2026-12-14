@@ -491,6 +491,12 @@ void ldmsd_req_array_free(struct ldmsd_req_array *a);
  *         if the command does not exist.
  */
 uint32_t ldmsd_req_str2id(const char *verb);
+/*
+ * Like ldmsd_req_str2id(), but also accepts the names of requests that are
+ * not configuration file commands, e.g. "stream_publish". Only for naming
+ * a request whose permission is set by command_perm.
+ */
+uint32_t ldmsd_req_perm_str2id(const char *name);
 /**
  * \brief req_id to string (for debugging)
  */

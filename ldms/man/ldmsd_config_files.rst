@@ -286,6 +286,14 @@ program that uses the configuration protocol.
    **listen**, and **command_perm**, are ignored in any file included
    after start-up.)
 
+   Some requests are sent by programs and are not configuration file
+   commands. **command_perm** also accepts their names, but they cannot be
+   used as commands in a configuration file: ``advertise``, ``cfg_cntr``,
+   ``example``, ``prdcr_listen_status``, ``setgroup_mod``,
+   ``stats_reset``, ``store_time_stats``, ``store_time_stats_reset``,
+   ``stream_new``, ``stream_publish``, ``stream_unsubscribe``, and
+   ``strgp_pi_stats``.
+
    ldmsd checks every name on the line before it applies any change. If
    any name is unknown, or is an internal request, the command fails and no
    permissions are changed. **command_perm** cannot change its own
