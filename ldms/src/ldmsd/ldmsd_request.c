@@ -6289,8 +6289,8 @@ static int verbosity_change_handler(ldmsd_req_ctxt_t reqc)
 		if (rc) {
 			reqc->errcode = rc;
 			cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
-					"The given log %s does not exist.",
-								subsys);
+					"Error %d setting the log level of '%s'.",
+					rc, subsys ? subsys : "default");
 		}
 	}
 

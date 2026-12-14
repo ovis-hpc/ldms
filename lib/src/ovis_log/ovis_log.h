@@ -50,6 +50,7 @@
 #define _OVIS_LOG_H_
 
 #include <stdio.h>
+#include <inttypes.h>
 #include "coll/rbt.h"
 
 #define OVIS_DEFAULT_FILE_PERM 0600
@@ -91,6 +92,7 @@ typedef struct ovis_log_s {
 	int level;
 	struct rbn rbn;
 	int ref_count;
+	uint8_t registered; /* 0 if created by ovis_log_set_level_by_name() */
 } *ovis_log_t;
 
 /**
@@ -224,13 +226,16 @@ int ovis_log_rotate(const char *path);
 /**
  * \brief Register a substem log
  *
+ * If the log level of \c subsys_name was set by ovis_log_set_level_by_name()
+ * before the subsystem registered, the returned handle keeps that level.
+ *
  * \param subsys_name   The subsystem name
  * \param desc		A description of the subsystem
  *
  * \return The log handle of the subsystem.
  *         On error, NULL is returned, and errno is se as follows:
  *            EINVAL   Either \c subsys_name or \c desc is NULL.
- *            EEXIST   The log of the subsystem \c subsys_name already exists.
+ *            EEXIST   The subsystem \c subsys_name is already registered.
  *            ENOMEM   Memory allocation failure
  */
 ovis_log_t ovis_log_register(const char *subsys_name, const char *desc);
@@ -248,7 +253,8 @@ void ovis_log_deregister(ovis_log_t log);
  * The returned string is a JSON-formatted string.
  * [{"name": "<subsystem's name>",
  *   "desc": "<subsystem's description>",
- *   "level": "<subsystem's enabled level string>"
+ *   "level": "<subsystem's enabled level string>",
+ *   "registered": "<true|false>"
  *  },
  *  ...
  * ]
@@ -290,8 +296,13 @@ int ovis_vlog(ovis_log_t log, int level, const char *fmt, va_list ap);
  * \brief Set the log level of a subsystem.
  *
  * If \c level is OVIS_LDEFAULT, the subsystem is set to the default level.
- *  If \c subsys_name or \c mylog is NULL, and \c level is OVIS_LDEFAULT,
- *  \c level is ignored and 0 is returned.
+ * If \c subsys_name or \c mylog is NULL, and \c level is OVIS_LDEFAULT,
+ * \c level is ignored and 0 is returned.
+ *
+ * \c ovis_log_set_level_by_name() creates an unregistered log handle if
+ * the specified subsystem does not exist. This allows log levels to be
+ * pre-configured before the subsystem registers itself with
+ * ovis_log_register(), which then adopts the handle and its level.
  *
  * \param regex_s         A regular expression string to match subsystem names
  * \param subsys_name     The name of the subsystem to set the log level.

@@ -75,6 +75,7 @@ static struct ovis_log_s default_log = {
 	.desc = "The default log subsystem",
 	.level = OVIS_LWARNING | OVIS_LERROR | OVIS_LCRITICAL,
 	.ref_count = 1,
+	.registered = 1,
 };
 
 static int stdout_fd_cache;
@@ -183,20 +184,45 @@ int ovis_log_set_level(ovis_log_t mylog, int level)
 	return 0;
 }
 
+static ovis_log_t __ovis_log_new(const char *subsys_name, const char *desc,
+				 uint8_t registered);
+static void __free_log(ovis_log_t log);
+
 int ovis_log_set_level_by_name(const char *name, int level)
 {
-	ovis_log_t log = NULL;
+	ovis_log_t log;
+	ovis_log_t new_log = NULL;
 	int rc;
 
 	if (!name)
 		return ovis_log_set_level(NULL, level);
+	if (!is_level_valid(level))
+		return EINVAL;
+
+	/*
+	 * Allocate a placeholder outside the lock in case the subsystem has
+	 * not been registered yet. It is discarded if the subsystem exists.
+	 */
+	new_log = __ovis_log_new(name, "", 0);
+	if (!new_log)
+		return errno;
+
 	pthread_mutex_lock(&subsys_tree_lock);
 	log = __find_log(name);
-	if (log)
-		rc = ovis_log_set_level(log, level);
-	else
-		rc = ENOENT;
+	if (!log) {
+		/*
+		 * The subsystem has not registered yet. Insert the
+		 * placeholder so that the level is applied when the
+		 * subsystem calls ovis_log_register().
+		 */
+		rbt_ins(&subsys_tree, &new_log->rbn);
+		log = new_log;
+		new_log = NULL;
+	}
+	rc = ovis_log_set_level(log, level);
 	pthread_mutex_unlock(&subsys_tree_lock);
+	if (new_log)
+		__free_log(new_log);
 	return rc;
 }
 
@@ -399,14 +425,14 @@ void ovis_log_deregister(ovis_log_t log)
 	__ovis_log_put(log);
 }
 
-ovis_log_t ovis_log_register(const char *subsys_name, const char *desc)
+/*
+ * Allocate and initialize a log handle. The handle is not inserted into
+ * subsys_tree.
+ */
+static ovis_log_t __ovis_log_new(const char *subsys_name, const char *desc,
+				 uint8_t registered)
 {
 	ovis_log_t log;
-
-	if (!subsys_name || !desc) {
-		errno = EINVAL;
-		return NULL;
-	}
 
 	log = calloc(1, sizeof(*log));
 	if (!log) {
@@ -423,26 +449,60 @@ ovis_log_t ovis_log_register(const char *subsys_name, const char *desc)
 		errno = ENOMEM;
 		goto free_log;
 	}
-	log->ref_count = 1;
 	log->level = OVIS_LDEFAULT;
 	rbn_init(&log->rbn, (void *)log->name);
+	log->ref_count = 1;
+	log->registered = registered;
+	return log;
+free_log:
+	__free_log(log);
+	return NULL;
+}
+
+ovis_log_t ovis_log_register(const char *subsys_name, const char *desc)
+{
+	ovis_log_t log, new_log;
+	const char *old_desc;
+
+	if (!subsys_name || !desc) {
+		errno = EINVAL;
+		return NULL;
+	}
+
+	new_log = __ovis_log_new(subsys_name, desc, 1);
+	if (!new_log)
+		return NULL;
+
 	/*
 	 * Check for a duplicate and insert under the same lock, so that
 	 * concurrent registrations cannot both insert the same name, and
 	 * the lookup never walks the tree while another thread changes it.
 	 */
 	pthread_mutex_lock(&subsys_tree_lock);
-	if (__find_log(subsys_name)) {
+	log = __find_log(subsys_name);
+	if (!log) {
+		rbt_ins(&subsys_tree, &new_log->rbn);
 		pthread_mutex_unlock(&subsys_tree_lock);
-		errno = EEXIST;
-		goto free_log;
+		return new_log;
 	}
-	rbt_ins(&subsys_tree, &log->rbn);
+	if (log->registered) {
+		pthread_mutex_unlock(&subsys_tree_lock);
+		__free_log(new_log);
+		errno = EEXIST;
+		return NULL;
+	}
+	/*
+	 * The handle was created by ovis_log_set_level_by_name() before
+	 * the subsystem registered. Adopt it to keep the configured level.
+	 * The caller takes over the handle's reference.
+	 */
+	old_desc = log->desc;
+	log->desc = new_log->desc;
+	new_log->desc = old_desc;
+	log->registered = 1;
 	pthread_mutex_unlock(&subsys_tree_lock);
+	__free_log(new_log);
 	return log;
-free_log:
-	__free_log(log);
-	return NULL;
 }
 
 struct ovis_log_buf {
@@ -490,9 +550,11 @@ static int __get_log_info(ovis_log_t l, struct ovis_log_buf *buf)
 
 	rc = __buf_append(buf, "{\"name\":\"%s\","
 			        "\"desc\":\"%s\","
-			        "\"level\":\"%s\"}",
+				"\"level\":\"%s\","
+			        "\"registered\":\"%s\"}",
 				l->name, l->desc,
-				level_s ? level_s : "out_of_memory");
+				level_s ? level_s : "out_of_memory",
+				l->registered ? "true" : "false");
 	free(level_s);
 	return rc;
 }
@@ -539,10 +601,11 @@ char *ovis_log_list(const char *subsys)
 	char *lls = ovis_log_level_to_str(default_log.level);
 	rc = __buf_append(buf, "{\"name\":\"%s (default)\","
 			        "\"desc\":\"%s\","
-			        "\"level\":\"%s\"}",
+			        "\"level\":\"%s\","
+			        "\"registered\":\"true\"}",
 				default_log.name,
 				default_log.desc,
-				lls);
+				lls ? lls : "out_of_memory");
 	free(lls);
 	if (rc) {
 		errno = rc;
