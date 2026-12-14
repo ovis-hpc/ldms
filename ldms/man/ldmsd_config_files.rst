@@ -247,116 +247,18 @@ the kernel metric file.
 
 **command_perm** sets which users may run configuration commands in-band,
 i.e. over the network from **ldmsd_controller**, **ldmsctl**, or another
-program that uses the configuration protocol.
+program that uses the configuration protocol. It is accepted only in
+configuration files. See
+:ref:`ldmsd_command_perm(7) <ldmsd_command_perm>` for the permission
+model and the default permission of every command.
 
    name=NAME[,NAME,...]
       A comma-separated list of configuration command names, e.g.
       ``prdcr_status,set_stats``.
 
    perm=PERM
-      One of:
-
-      ``none``
-         The command is disabled. No in-band user may run it, including root.
-      ``user``
-         Only the user that ldmsd runs as, and root.
-      ``ug``
-         The user and group that ldmsd runs as, and root.
-      ``all``
-         Any authenticated user.
-      ``user_noroot``
-         Only the user that ldmsd runs as. Root is not allowed, unless
-         ldmsd runs as root.
-      ``ug_noroot``
-         The user and group that ldmsd runs as. Root is not allowed, unless
-         ldmsd runs as root, or root is a member of ldmsd's group.
-
-   Each command has a built-in default. **command_perm** replaces that
-   default. The defaults are:
-
-   ``none``
-      The start-up commands, which cannot usefully be changed while the
-      daemon runs, and the commands that change how clients connect and
-      authenticate, or that change the daemon's environment:
-      ``option``, ``log_file``, ``pid_file``, ``memory``/``set_memory``,
-      ``default_auth``, ``daemon_name``, ``worker_threads``,
-      ``default_quota``, ``storage_threads``, ``storage_queue``,
-      ``banner``, ``publish_kernel``, ``env``, ``listen``, ``auth_add``,
-      ``auth_del``, ``metric_sets_default_authz``, and ``example``.
-   ``user_noroot``
-      Commands that change the daemon's configuration or state, e.g.
-      ``prdcr_add``, ``updtr_start``, ``strgp_add``, ``load``,
-      ``config``, ``include``, ``daemon_exit``, ``loglevel``,
-      ``dump_cfg``, the ``failover_*`` user commands, and the
-      ``*_reset`` commands.
-   ``all``
-      ``version`` and ``daemon_status``/``daemon``.
-   ``ug``
-      Every other command. These are the read-only status and statistics
-      queries, and the requests that ldmsd daemons send to each other,
-      e.g. ``advertise``, ``stream_publish``, ``stream_new``,
-      ``subscribe``, and ``stream_unsubscribe``.
-
-   A site that changes these commands at run time, e.g. adds a listener
-   in-band, must allow them with **command_perm**. A site that manages a
-   non-root ldmsd in-band as root, or as another member of the daemon's
-   group, must set the configuration commands it uses to ``ug``, e.g.:
-
-   ::
-
-      command_perm name=prdcr_add,prdcr_start,updtr_add,updtr_start perm=ug
-
-   **command_perm** is only accepted in configuration files. ldmsd processes
-   it at start-up, before in-band configuration is enabled. If it is sent
-   in-band, the reply is EPERM. Permissions apply only to in-band
-   requests. Commands in configuration files are not checked, so a
-   command disabled with ``perm=none`` may still be used in a configuration
-   file. The exception is a file read by an **include** command that was
-   sent in-band: each command in that file is checked against the
-   credential of the client that sent the **include**, as if the client
-   had sent the command itself. (Start-up commands, such as **env**,
-   **listen**, and **command_perm**, are ignored in any file included
-   after start-up.)
-
-   Some requests are sent by programs and are not configuration file
-   commands. **command_perm** also accepts their names, but they cannot be
-   used as commands in a configuration file: ``advertise``, ``cfg_cntr``,
-   ``example``, ``prdcr_listen_status``, ``setgroup_mod``,
-   ``stats_reset``, ``store_time_stats``, ``store_time_stats_reset``,
-   ``stream_new``, ``stream_publish``, ``stream_unsubscribe``, and
-   ``strgp_pi_stats``.
-
-   ldmsd checks every name on the line before it applies any change. If
-   any name is unknown, or is an internal request, the command fails and no
-   permissions are changed. **command_perm** cannot change its own
-   permission.
-
-   Some commands have more than one name, and those names share one
-   permission. Setting the permission of one changes the others too:
-   ``daemon``/``daemon_status``, ``exit``/``daemon_exit``,
-   ``memory``/``set_memory``, ``prdcr_del``/``bridge_del``,
-   ``prdcr_start``/``bridge_start``, ``prdcr_stop``/``bridge_stop``, and
-   ``log_level``/``loglevel``.
-
-   Be careful with ``all``. With the **none** authentication plugin, any
-   process that can reach the listening port is treated as authenticated.
-   Setting ``all`` on a command that changes the daemon's configuration
-   (e.g. ``prdcr_add``) lets any such user change it. ldmsd logs a warning
-   when this happens. Disabling a command that a monitoring tool or a
-   failover peer depends on (e.g. ``daemon_status``, ``prdcr_status``,
-   ``failover_status``) breaks that tool.
-
-   ``user_noroot`` and ``ug_noroot`` are an exception to the LDMS rule that
-   root may access everything. They keep root out by default, e.g. to stop a
-   root user or a root-run script on any node in the authentication domain
-   from changing the daemon by mistake. They are not a strong security
-   boundary. Root can usually still act as the daemon's user, e.g. with
-   ``sudo -u``. With the **naive** plugin, the client chooses its own uid
-   and gid. With the **ovis** plugin, anyone with the shared secret can
-   claim any uid. Tools that query ldmsd as root, such as health checks
-   or monitoring scripts, get EPERM for these commands.
-
-   **dump_cfg** writes the permissions that were set by **command_perm**.
+      One of ``none``, ``user``, ``ug``, ``all``, ``user_noroot``, or
+      ``ug_noroot``.
 
    Example:
 
@@ -364,13 +266,9 @@ program that uses the configuration protocol.
 
       # Let any authenticated user query status
       command_perm name=prdcr_status,updtr_status,strgp_status perm=all
-      # Only the daemon's user may stop the daemon
-      command_perm name=daemon_exit perm=user
       # Let stream publishers that run as any user publish
       command_perm name=stream_publish,stream_new perm=all
-      # Allow listeners to be added in-band
-      command_perm name=listen perm=ug
-      # Let the daemon's group, and root, add and start producers
+      # Let root and the daemon's group add and start producers
       command_perm name=prdcr_add,prdcr_start,prdcr_stop perm=ug
 
 IO Thread Pool
@@ -546,4 +444,4 @@ A simple aggregator daemon configuration (agg.conf):
 SEE ALSO
 ========
 
-:ref:`ldmsd(8) <ldmsd>`, :ref:`ldmsd_controller(8) <ldmsd_controller>`, :ref:`ldms_authentication(7) <ldms_authentication>`, :ref:`ldms_quickstart(7) <ldms_quickstart>`, :ref:`ldmsd_event_based_storage(7) <ldmsd_event_based_storage>`
+:ref:`ldmsd(8) <ldmsd>`, :ref:`ldmsd_controller(8) <ldmsd_controller>`, :ref:`ldms_authentication(7) <ldms_authentication>`, :ref:`ldmsd_command_perm(7) <ldmsd_command_perm>`, :ref:`ldms_quickstart(7) <ldms_quickstart>`, :ref:`ldmsd_event_based_storage(7) <ldmsd_event_based_storage>`
