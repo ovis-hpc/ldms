@@ -181,11 +181,25 @@ static int msg_comparator(void *a, const void *b)
 }
 struct rbt msg_tree = RBT_INITIALIZER(msg_comparator);
 
+/*
+ * Return the in-band connection a request came from, or NULL if it came
+ * from a configuration file given at start-up. A request in a file that
+ * was included by an in-band `include` returns the connection that sent
+ * the `include`.
+ */
+static ldms_t req_ctxt_inband_ldms(ldmsd_req_ctxt_t rctxt)
+{
+	if (LDMSD_CFG_TYPE_LDMS == rctxt->xprt->type)
+		return rctxt->xprt->ldms.ldms;
+	return rctxt->xprt->origin;
+}
+
 static
 void ldmsd_req_ctxt_sec_get(ldmsd_req_ctxt_t rctxt, ldmsd_sec_ctxt_t sctxt)
 {
-	if (LDMSD_CFG_TYPE_LDMS == rctxt->xprt->type) {
-		ldms_xprt_cred_get(rctxt->xprt->ldms.ldms, NULL, &sctxt->crd);
+	ldms_t ldms = req_ctxt_inband_ldms(rctxt);
+	if (ldms) {
+		ldms_xprt_cred_get(ldms, NULL, &sctxt->crd);
 	} else {
 		ldmsd_sec_ctxt_get(sctxt);
 	}
@@ -1192,8 +1206,8 @@ int ldmsd_handle_request(ldmsd_req_ctxt_t reqc)
 		return 0;
 	}
 
-	if (LDMSD_CFG_TYPE_LDMS == reqc->xprt->type)
-		ldms = reqc->xprt->ldms.ldms;
+	/* An in-band request, or a request in a file included in-band */
+	ldms = req_ctxt_inband_ldms(reqc);
 
 	__dlog(DLOG_DEBUG, "handling req %s\n", ldmsd_req_id2str(reqc->req_id));
 
@@ -1210,8 +1224,9 @@ int ldmsd_handle_request(ldmsd_req_ctxt_t reqc)
 
 	/* Check command permission */
 	if (ldms) {
-		/* NOTE: NULL xprt is a config file.
-		 *       So, this is an in-band ldms xprt */
+		/* NOTE: NULL ldms is a config file given at start-up.
+		 *       So, this is an in-band request, or a request in a
+		 *       file that was included by an in-band request. */
 
 		/* Check if the command has been disabled by command_perm.
 		 * This must come before ldms_access_check() because root
@@ -6549,7 +6564,7 @@ static int include_handler(ldmsd_req_ctxt_t reqc)
 		goto out;
 	}
 	int lineno = -1;
-	reqc->errcode = process_config_file(path, &lineno, reqc->xprt->trust);
+	reqc->errcode = process_include_file(path, &lineno, reqc->xprt);
 	if (reqc->errcode) {
 		if (lineno == 0) {
 			cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
@@ -6890,7 +6905,7 @@ static int command_perm_handler(ldmsd_req_ctxt_t reqc)
 
 	reqc->errcode = 0;
 
-	if (LDMSD_CFG_TYPE_LDMS == reqc->xprt->type) {
+	if (req_ctxt_inband_ldms(reqc)) {
 		reqc->errcode = EPERM;
 		Snprintf(&reqc->line_buf, &reqc->line_len,
 			 "command_perm is only allowed in configuration files.");

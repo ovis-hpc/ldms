@@ -380,6 +380,13 @@ typedef struct ldmsd_cfg_xprt_s {
 	ldmsd_cfg_cleanup_fn_t cleanup_fn;
 	int trust; /* trust (to perform command expansion) */
 	int rsp_err; /* error from the response */
+	/*
+	 * For LDMSD_CFG_TYPE_FILE only: the in-band connection whose request
+	 * (e.g. `include`) caused this file to be processed, or NULL if the
+	 * file was given at start-up. When set, the commands in the file are
+	 * permission-checked against the credential of this connection.
+	 */
+	ldms_t origin;
 } *ldmsd_cfg_xprt_t;
 
 #define LINE_BUF_LEN 1024

@@ -279,7 +279,12 @@ program that uses the configuration protocol.
    in-band, the reply is EPERM. Permissions apply only to in-band
    requests. Commands in configuration files are not checked, so a
    command disabled with ``perm=none`` may still be used in a configuration
-   file.
+   file. The exception is a file read by an **include** command that was
+   sent in-band: each command in that file is checked against the
+   credential of the client that sent the **include**, as if the client
+   had sent the command itself. (Start-up commands, such as **env**,
+   **listen**, and **command_perm**, are ignored in any file included
+   after start-up.)
 
    ldmsd checks every name on the line before it applies any change. If
    any name is unknown, or is an internal request, the command fails and no

@@ -802,7 +802,7 @@ static uint64_t __get_cfgfile_id()
 extern int is_req_id_priority(enum ldmsd_request req_id);
 static
 int __process_config_file(const char *path, int *lno, int trust,
-				req_filter_fn req_filter, void *ctxt)
+			  ldms_t origin, req_filter_fn req_filter, void *ctxt)
 {
 	int rc = 0;
 	int lineno = 0;
@@ -844,6 +844,7 @@ int __process_config_file(const char *path, int *lno, int trust,
 	xprt.trust = trust;
 	xprt.rsp_err = 0;
 	xprt.cleanup_fn = NULL;
+	xprt.origin = origin;
 
 next_line:
 	errno = 0;
@@ -1018,6 +1019,7 @@ int __process_config_str(char *cfg_str, int *lno, int trust,
 	xprt.trust = trust;
 	xprt.rsp_err = 0;
 	xprt.cleanup_fn = NULL;
+	xprt.origin = NULL;
 
 next_line:
 	errno = 0;
@@ -1443,9 +1445,36 @@ int ldmsd_ourcfg_start_proc()
 int process_config_file(const char *path, int *lno, int trust)
 {
 	int rc;
-	rc = __process_config_file(path, lno, trust,
+	rc = __process_config_file(path, lno, trust, NULL,
 				   __req_filter_failover, &ldmsd_use_failover);
 	return rc;
+}
+
+/*
+ * Process a config file named by an `include` command. The file inherits
+ * the trust and the in-band origin of the xprt that delivered `include`,
+ * so an `include` sent in-band cannot run commands that the sender is not
+ * permitted to run in-band.
+ */
+int process_include_file(const char *path, int *lno, ldmsd_cfg_xprt_t parent)
+{
+	ldms_t origin;
+
+	if (LDMSD_CFG_TYPE_LDMS == parent->type)
+		origin = parent->ldms.ldms;
+	else
+		origin = parent->origin;
+	if (origin) {
+		/*
+		 * The start-up filter handles some requests itself, without
+		 * the permission check in ldmsd_handle_request(). Commands in
+		 * a file included in-band are handled as in-band requests.
+		 */
+		return __process_config_file(path, lno, parent->trust, origin,
+					     NULL, NULL);
+	}
+	return __process_config_file(path, lno, parent->trust, NULL,
+				     __req_filter_failover, &ldmsd_use_failover);
 }
 
 int process_config_str(char *config_str, int *lno, int trust)
@@ -1513,6 +1542,7 @@ void ldmsd_recv_msg(ldms_t x, char *data, size_t data_len)
 	xprt.trust = 0; /* don't trust any network for CMD expansion */
 	xprt.type = LDMSD_CFG_TYPE_LDMS;
 	xprt.cleanup_fn = NULL;
+	xprt.origin = NULL;
 
 	if (ntohl(request->rec_len) > xprt.max_msg) {
 		/* Send the record length advice */
@@ -1586,6 +1616,7 @@ void ldmsd_cfg_ldms_init(ldmsd_cfg_xprt_t xprt, ldms_t ldms)
 	xprt->cleanup_fn = ldmsd_cfg_ldms_xprt_cleanup;
 	xprt->trust = 0;
 	xprt->type = LDMSD_CFG_TYPE_LDMS;
+	xprt->origin = NULL;
 }
 
 void ldmsd_mm_status(int level, const char *prefix)
