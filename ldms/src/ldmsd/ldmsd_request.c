@@ -6954,7 +6954,7 @@ static int command_perm_handler(ldmsd_req_ctxt_t reqc)
 	n = 0;
 	for (verb = strtok_r(names, ",", &ptr); verb;
 	     verb = strtok_r(NULL, ",", &ptr)) {
-		uint32_t id = ldmsd_req_str2id(verb);
+		uint32_t id = ldmsd_req_perm_str2id(verb);
 		if (id == LDMSD_NOTSUPPORT_REQ || id >= nent ||
 		    !request_handler[id].handler) {
 			reqc->errcode = EINVAL;
