@@ -341,8 +341,40 @@ program that uses the configuration protocol.
          The user and group that ldmsd runs as. Root is not allowed, unless
          ldmsd runs as root, or root is a member of ldmsd's group.
 
-   Each command has a built-in default of ``ug`` or ``all``. **command_perm**
-   replaces that default.
+   Each command has a built-in default. **command_perm** replaces that
+   default. The defaults are:
+
+   ``none``
+      The start-up commands, which cannot usefully be changed while the
+      daemon runs, and the commands that change how clients connect and
+      authenticate, or that change the daemon's environment:
+      ``option``, ``log_file``, ``pid_file``, ``memory``/``set_memory``,
+      ``default_auth``, ``daemon_name``, ``worker_threads``,
+      ``default_quota``, ``storage_threads``, ``storage_queue``,
+      ``banner``, ``publish_kernel``, ``env``, ``listen``, ``auth_add``,
+      ``auth_del``, ``metric_sets_default_authz``, and ``example``.
+   ``user_noroot``
+      Commands that change the daemon's configuration or state, e.g.
+      ``prdcr_add``, ``updtr_start``, ``strgp_add``, ``load``,
+      ``config``, ``include``, ``daemon_exit``, ``loglevel``,
+      ``dump_cfg``, the ``failover_*`` user commands, and the
+      ``*_reset`` commands.
+   ``all``
+      ``version`` and ``daemon_status``/``daemon``.
+   ``ug``
+      Every other command. These are the read-only status and statistics
+      queries, and the requests that ldmsd daemons send to each other,
+      e.g. ``advertise``, ``stream_publish``, ``stream_new``,
+      ``subscribe``, and ``stream_unsubscribe``.
+
+   A site that changes these commands at run time, e.g. adds a listener
+   in-band, must allow them with **command_perm**. A site that manages a
+   non-root ldmsd in-band as root, or as another member of the daemon's
+   group, must set the configuration commands it uses to ``ug``, e.g.:
+
+   ::
+
+      command_perm name=prdcr_add,prdcr_start,updtr_add,updtr_start perm=ug
 
    **command_perm** is only accepted in configuration files. ldmsd processes
    it at start-up, before in-band configuration is enabled. If it is sent
@@ -404,10 +436,12 @@ program that uses the configuration protocol.
       command_perm name=prdcr_status,updtr_status,strgp_status perm=all
       # Only the daemon's user may stop the daemon
       command_perm name=daemon_exit perm=user
-      # Disable stream publishing over the network
-      command_perm name=stream_publish perm=none
-      # Only the daemon's user, not root, may add producers
-      command_perm name=prdcr_add,prdcr_start,prdcr_stop perm=user_noroot
+      # Let stream publishers that run as any user publish
+      command_perm name=stream_publish,stream_new perm=all
+      # Allow listeners to be added in-band
+      command_perm name=listen perm=ug
+      # Let the daemon's group, and root, add and start producers
+      command_perm name=prdcr_add,prdcr_start,prdcr_stop perm=ug
 
 IO Thread Pool
 ~~~~~~~~~~~~~~
