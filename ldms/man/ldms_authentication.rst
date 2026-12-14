@@ -66,11 +66,14 @@ AUTHORIZATION OF CONFIGURATION COMMANDS
 
 After a client authenticates, **ldmsd** checks the client's credential
 against the permission of each configuration command the client sends.
-Each command is allowed either only for the user and group that **ldmsd**
-runs as, or for any authenticated user. Root may run any command, unless the
-command has been disabled or set to one of the "noroot" permissions. A system administrator can change a command's
-permission with the **command_perm** configuration file command (see
-:ref:`ldmsd_config_files(7) <ldmsd_config_files>`).
+By default, commands that change the daemon's configuration are allowed
+only for the user that **ldmsd** runs as, and not for root unless **ldmsd**
+runs as root. Read-only queries are allowed for the user and group that
+**ldmsd** runs as, and for root. A few, e.g. **version**, are allowed for
+any authenticated user, and the start-up commands, e.g. **listen** and
+**env**, are disabled in-band. A system administrator can change a
+command's permission with the **command_perm** configuration file command
+(see :ref:`ldmsd_config_files(7) <ldmsd_config_files>`).
 
 SEE ALSO
 ========
