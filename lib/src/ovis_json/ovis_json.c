@@ -14,6 +14,7 @@
 static void __entity_free(json_entity_t e)
 {
 	struct json_entity_entry_s *ee = (struct json_entity_entry_s *)e;
+	e->type = JSON_ENTITY_FREE;
 	e->doc->cache_count++;
 	LIST_INSERT_HEAD(&e->doc->cache_list, ee, entry);
 }
@@ -51,16 +52,50 @@ json_doc_t json_doc_new()
 	return doc;
 }
 
+/*
+ * Free the memory an entity owns outside of its cache entry: the string
+ * of a JSON_STRING_VALUE or the name of a JSON_ATTR_VALUE when either was
+ * too long to fit in the entity itself. Values referenced by the entity
+ * are not touched.
+ */
+static void __entity_storage_free(json_entity_t e)
+{
+	switch (e->type) {
+	case JSON_STRING_VALUE:
+		if (e->value.str_.str_ != e->value.str_.str)
+			free(e->value.str_.str);
+		break;
+	case JSON_ATTR_VALUE:
+		if (e->value.attr_.name_ != e->value.attr_.name)
+			free(e->value.attr_.name);
+		break;
+	default:
+		break;
+	}
+}
+
 void json_doc_free(json_doc_t doc)
 {
 	struct json_entity_entry_s *ee;
+	int i;
 	if (!doc)
 		return;
 	free(doc->err_str);
-	json_entity_free(doc->root);
+	/*
+	 * Every entity in the document lives in one of its chunks. Sweep
+	 * them all rather than walking the tree from doc->root: entities
+	 * that are not reachable from the root (values discarded by the
+	 * parser on a syntax error, attributes replaced by a duplicate key)
+	 * would otherwise leak their storage, and after a failed parse
+	 * doc->root may point to an entity that has already been freed.
+	 */
 	while (!LIST_EMPTY(&doc->chunk_list)) {
 		ee = LIST_FIRST(&doc->chunk_list);
 		LIST_REMOVE(ee, chunk);
+		for (i = 0; i < doc->cache_bump; i++) {
+			if (ee[i].e.type != JSON_ENTITY_FREE)
+				__entity_storage_free(&ee[i].e);
+		}
 		free(ee);
 	}
 	free(doc);
@@ -633,6 +668,7 @@ void __attr_add(json_entity_t d, json_entity_t a)
 		rbt_del(&d->value.dict_.attr_tree, rbn);
 		json_entity_t old_a = container_of(rbn, struct json_entity_s,
 						   value.attr_.attr_rbn);
+		__entity_storage_free(old_a);
 		__entity_free(old_a);
 	}
 	rbn_init(&a->value.attr_.attr_rbn, (void *)name);
@@ -729,14 +765,12 @@ void json_entity_free(json_entity_t e)
 		__entity_free(e);
 		break;
 	case JSON_STRING_VALUE:
-		if (e->value.str_.str_ != e->value.str_.str)
-			free(e->value.str_.str);
+		__entity_storage_free(e);
 		__entity_free(e);
 		break;
 	case JSON_ATTR_VALUE:
 		json_entity_free(e->value.attr_.value);
-		if (e->value.attr_.name_ != e->value.attr_.name)
-			free(e->value.attr_.name);
+		__entity_storage_free(e);
 		__entity_free(e);
 		break;
 	case JSON_LIST_VALUE:
