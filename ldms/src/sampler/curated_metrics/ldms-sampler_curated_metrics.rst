@@ -4,9 +4,9 @@
 curated_metrics
 ===============
 
--------------------------------------
+--------------------------------------------
 Man page for the LDMS curated_metrics plugin
--------------------------------------
+--------------------------------------------
 
 :Date:  17 Nov 2026
 :Manual section: 7
@@ -60,46 +60,108 @@ attributes of the base class.
       |
       | Optional schema name. It is intended that the same sampler on
         different nodes with different metrics have a different schema.
-        If not specified, will default to \`curated_metrics`.
+        If not specified, will default to curated_metrics.
 
-    path=<config_file_path>
+   path=<config_file_path>
       |
       | Optional file path to a json file that contains a list of metrics to be
         included in the schema. Available metrics are:
-        free - Percentage of MemFree
-        buff - Percentage of Buffers
-        cached - Percentage of Cached
-        inactive - Percentage of Inactive
-        active - Percentage of Active
-        dirty - Percentage of Dirty
-        writeback - Percentage of Writeback
-        MemTotal - Total Physical memory (MemTotal)
-        load1min - Load average of jobs in run queue in last minute
-        load5min - Load average of jobs in run queue in last 5 minutes
-        load15min - Load average of jobs in run queue in last 15 minutes
-        runnable - Currently runnable kernel scheduling entities
-        scheduling_entities - Number of kernel scheduling entities that exist on the system
-        newest_pid - PID of the process that was most recently created
-        cpu_name - Name of the cpu ("cpu" is the aggregate of all cpus).
-                   Added automatically when any per-cpu metric is selected.
-        idle - Percentage of idle time over the last interval
-        sys - Percentage of system time over the last interval
-        user - Percentage of user time over the last interval
-        iowait - Percentage of iowait time over the last interval
-        interrupts - Interrupts per second over the last interval
-        context_sw - Context switches per second over the last interval
-        fork - Forks per second over the last interval
-        procs_blocked - Number of processes currently blocked
-        procs_running - Number of processes currently running on CPUs
-        iface_name - The name of an interface. Added automatically when any
-                     per-interface metric is selected.
-        rx_bytes - Bytes received per second for the interface
-        rx_packets - Packets received per second for the interface
-        rx_errs - Receive errors per second for the interface
-        rx_drop - Received packets dropped per second for the interface
-        tx_bytes - Bytes transmitted per second for the interface
-        tx_packets - Packets transmitted per second for the interface
-        tx_errs - Transmit errors per second for the interface
+
+        free
+           Percentage of MemFree
+
+        buff
+           Percentage of Buffers
+
+        cached
+           Percentage of Cached
+
+        inactive
+           Percentage of Inactive
+
+        active
+           Percentage of Active
+
+        dirty
+           Percentage of Dirty
+
+        writeback
+           Percentage of Writeback
+
+        MemTotal
+           Total Physical memory (MemTotal)
+
+        load1min
+           Load average of jobs in run queue in last minute
+
+        load5min
+           Load average of jobs in run queue in last 5 minutes
+
+        load15min
+           Load average of jobs in run queue in last 15 minutes
+
+        runnable
+           Currently runnable kernel scheduling entities
+
+        scheduling_entities
+           Number of kernel scheduling entities that exist on the system
+
+        newest_pid
+           PID of the process that was most recently created
+
+        cpu_name
+           Name of the cpu ("cpu" is the aggregate of all cpus). Added automatically when any per-cpu metric is selected.
+
+        idle
+           Percentage of idle time over the last interval
+
+        sys
+           Percentage of system time over the last interval
+
+        user
+           Percentage of user time over the last interval
+
+        iowait
+           Percentage of iowait time over the last interval
+
+        interrupts
+           Interrupts per second over the last interval
+
+        context_sw
+           Context switches per second over the last interval
+
+        fork
+           Forks per second over the last interval
+
+        procs_blocked
+           Number of processes currently blocked
+
+        procs_running
+           Number of processes currently running on CPUs
+
+        iface_name
+           The name of an interface. Added automatically when any per-interface metric is selected.
+
+        rx_bytes
+           Bytes received per second for the interface
+
+        rx_packets
+           Packets received per second for the interface
+
+        rx_errs
+           Receive errors per second for the interface
+
+        rx_drop
+           Received packets dropped per second for the interface
+
+        tx_bytes
+           Bytes transmitted per second for the interface
+
+        tx_packets
+           Packets transmitted per second for the interface
+
+        tx_errs
+           Transmit errors per second for the interface
 
    max_ifaces=<count>
       |
