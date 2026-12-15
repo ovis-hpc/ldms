@@ -12,7 +12,7 @@ COMMON_LIBADD = -lsampler_base -lldms -lovis_util -lcoll \
 
 if ENABLE_CURATED_METRICS
 libcurated_metrics_la_SOURCES = curated_metrics.c
-libcurated_metrics_la_LIBADD = $(COMMON_LIBADD)
+libcurated_metrics_la_LIBADD = $(COMMON_LIBADD) $(LTLIBJANSSON)
 pkglib_LTLIBRARIES += libcurated_metrics.la
 dist_man7_MANS += ldms-sampler_curated_metrics.man
 endif
