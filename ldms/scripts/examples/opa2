@@ -1,7 +1,11 @@
 export plugname=opa2
+DAEMONS $(seq 3)
 portbase=61078
+#vgon
+#export VGARGS="--track-origins=yes --leak-check=full --show-leak-kinds=all"
 LDMSD -p prolog.sampler 1 2
 LDMSD -p prolog.sampler -p prolog.store3 3
+vgoff
 MESSAGE ldms_ls on host 1:
 LDMS_LS 1 -l
 MESSAGE ldms_ls on host 2:
