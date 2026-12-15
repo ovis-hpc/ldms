@@ -384,14 +384,41 @@ static ovis_log_t __ovis_log_get(ovis_log_t log)
 	return log;
 }
 
+/*
+ * Callers must not hold subsys_tree_lock.
+ *
+ * The final reference is dropped while holding subsys_tree_lock, so that
+ * a lookup under the lock never finds a handle whose ref_count has
+ * already reached zero but that has not yet been removed from the tree.
+ * Otherwise, ovis_log_register() could fail with EEXIST, or
+ * ovis_log_set_level_by_name() could set the level on a handle that is
+ * about to be freed.
+ *
+ * This is safe because references are only taken by holders of an
+ * existing reference; tree lookups do not take references. So once
+ * ref_count is 1 and we own that reference, it cannot be raised.
+ */
 static void __ovis_log_put(ovis_log_t log)
 {
+	int c = log->ref_count;
+
+	/* Fast path: this is not the last reference. */
+	while (c > 1) {
+		int old = __sync_val_compare_and_swap(&log->ref_count, c, c - 1);
+		if (old == c)
+			return;
+		c = old;
+	}
+
+	/* Possibly the last reference */
+	pthread_mutex_lock(&subsys_tree_lock);
 	if (0 == __sync_sub_and_fetch(&log->ref_count, 1)) {
-		pthread_mutex_lock(&subsys_tree_lock);
 		rbt_del(&subsys_tree, &log->rbn);
 		pthread_mutex_unlock(&subsys_tree_lock);
 		__free_log(log);
+		return;
 	}
+	pthread_mutex_unlock(&subsys_tree_lock);
 }
 
 void ovis_log_deregister(ovis_log_t log)
