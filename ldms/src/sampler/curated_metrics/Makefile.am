@@ -14,6 +14,7 @@ if ENABLE_CURATED_METRICS
 libcurated_metrics_la_SOURCES = curated_metrics.c
 libcurated_metrics_la_LIBADD = $(COMMON_LIBADD)
 pkglib_LTLIBRARIES += libcurated_metrics.la
+dist_man7_MANS += ldms-sampler_curated_metrics.man
 endif
 
 CLEANFILES = $(dist_man7_MANS)
