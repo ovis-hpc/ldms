@@ -805,7 +805,7 @@ static int config(ldmsd_plug_handle_t handle,
 
 	mi->base = base_config(avl,
 			       ldmsd_plug_cfg_name_get(handle),
-			       ldmsd_plug_cfg_name_get(handle),
+			       "curated_metrics",
 			       mi->log);
 	if (!mi->base) {
 		rc = errno ? errno : EINVAL;
