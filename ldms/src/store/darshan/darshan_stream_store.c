@@ -310,8 +310,8 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 	root_path = strdup(value);
 	if (!root_path) {
 		ovis_log(ldmsd_plug_log_get(handle), OVIS_LERROR,
-			 "%s: Error allocating %d bytes for the container path.\n",
-			 strlen(value) + 1);
+			 "%s: Error allocating %zu bytes for the container path.\n",
+			 plugin_config_name, strlen(value) + 1);
 		return ENOMEM;
 	}
 
