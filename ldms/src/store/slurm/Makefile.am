@@ -15,7 +15,7 @@ STORE_LIBADD = $(top_builddir)/ldms/src/core/libldms.la \
 	       $(top_builddir)/lib/src/coll/libcoll.la \
 	       $(top_builddir)/lib/src/ovis_util/libovis_util.la
 
-if ENABLE_SOS
+if ENABLE_STORE_SLURM
 libstore_slurm_la_SOURCES = store_slurm.c
 libstore_slurm_la_CFLAGS = @SOS_INCDIR_FLAG@ $(AM_CFLAGS)
 libstore_slurm_la_LIBADD = @SOS_LIBDIR_FLAG@ @SOS_LIB64DIR_FLAG@ $(STORE_LIBADD) -lsos
