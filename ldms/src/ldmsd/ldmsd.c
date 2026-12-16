@@ -115,6 +115,7 @@ struct option long_opts[] = {
 	{ "log_level",             required_argument, 0,  'v' },
 	{ "log_config",            required_argument, 0,  'L' },
 	{ "default_quota",         required_argument, 0,  'C' },
+	{ "workflow_id",           required_argument, 0,  'W' },
 	{ 0,                       0,                 0,  0 }
 };
 
@@ -136,6 +137,7 @@ char *progname;
 char myname[512]; /* name to identify ldmsd */
 		  /* NOTE: fqdn limit: 255 characters */
 		  /* DEFAULT: myhostname:port */
+static struct timespec start_time;
 char myhostname[80];
 char ldmstype[20];
 char *workflow_id = NULL;
@@ -229,6 +231,20 @@ int ldmsd_cfg_cntr_get()
 char *ldmsd_workflow_id_get()
 {
 	return workflow_id;
+}
+
+double ldmsd_starttime_get()
+{
+	return (double)start_time.tv_sec + (double)start_time.tv_nsec / 1e9;
+}
+
+double ldmsd_uptime_get()
+{
+	struct timespec now;
+	clock_gettime(CLOCK_REALTIME, &now);
+
+	return (double)(now.tv_sec - start_time.tv_sec) +
+		(double)(now.tv_nsec - start_time.tv_nsec) / 1e9;
 }
 
 const char *ldmsd_myname_get()
@@ -395,7 +411,7 @@ void usage(char *argv[])
 	printf("    -c PATH                                       The path to configuration file (optional, default: <none>).\n");
 	printf("    -y PATH                                       Path to YAML configuration file (optional, default: <none>).\n");
 	printf("    -V                                            Print LDMS version and exit.\n");
-	printf("    -W WORKFLOW_ID				  Define the workflow_id for this ldmsd.\n");
+	printf("    -W WORKFLOW_ID                                Define the workflow_id for this ldmsd.\n");
 	cleanup(1, "usage provided");
 }
 
@@ -1854,7 +1870,7 @@ int ldmsd_process_cmd_line_arg(char opt, char *value)
 		}
 		break;
 	case 'W':
-		workflow_id = value;
+		workflow_id = strdup(value);
 		break;
 	case 'c':
 		/*
@@ -2043,6 +2059,7 @@ int main(int argc, char *argv[])
 	mtrace();
 #endif /* DEBUG */
 	progname = argv[0];
+	clock_gettime(CLOCK_REALTIME, &start_time);
 	struct ldms_version ldms_version;
 	struct ldmsd_version ldmsd_version;
 	ldms_version_get(&ldms_version);

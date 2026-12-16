@@ -6366,9 +6366,14 @@ int __daemon_status_json_obj(ldmsd_req_ctxt_t reqc)
 	char *thread_stats = NULL;
 	char *json_s;
 	size_t json_sz;
-
 	char *workflow_id = ldmsd_workflow_id_get();
-	rc = linebuf_printf(reqc, "{\"state\":\"ready\", \"workflow_id\":\"%s\"", workflow_id);
+	double daemon_start = ldmsd_starttime_get();
+	double daemon_uptime = ldmsd_uptime_get();
+
+	rc = linebuf_printf(reqc, "{\"state\":\"ready\", " \
+				  "\"workflow_id\":\"%s\", " \
+				  "\"daemon_start\":\"%.3f\", " \
+				  "\"daemon_uptime\":\"%.3f\"", workflow_id, daemon_start, daemon_uptime);
 	if (rc)
 		return rc;
 	thread_stats = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_STRING);
