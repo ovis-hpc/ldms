@@ -28,9 +28,8 @@ pkglib_LTLIBRARIES += libstore_amqp.la
 endif
 
 if ENABLE_KOKKOS
-MAYBE_KOKKOS = kokkos kokkos_appmon
+SUBDIRS += kokkos kokkos_appmon
 endif
-SUBDIRS += $(MAYBE_KOKKOS)
 
 if ENABLE_SOS
 libstore_sos_la_SOURCES = store_sos.c
@@ -38,37 +37,35 @@ libstore_sos_la_CFLAGS = @SOS_INCDIR_FLAG@ $(AM_CFLAGS)
 libstore_sos_la_LIBADD = @SOS_LIBDIR_FLAG@ @SOS_LIB64DIR_FLAG@ $(STORE_LIBADD) -lsos
 pkglib_LTLIBRARIES += libstore_sos.la
 dist_man7_MANS += ldms-store_sos.man
-
-MAYBE_SLURM = slurm
-MAYBE_PAPI = papi
-MAYBE_STORE_APP = store_app
-MAYBE_DARSHAN = darshan
-MAYBE_PROC_STORE = proc_store
 endif
-SUBDIRS += $(MAYBE_SLURM)
-SUBDIRS += $(MAYBE_PAPI)
+
+if ENABLE_STORE_SLURM
+SUBDIRS += slurm
+endif
+
+if ENABLE_STORE_PAPI
+SUBDIRS += papi
+endif
 
 if ENABLE_STORE_APP
-SUBDIRS += $(MAYBE_STORE_APP)
+SUBDIRS += store_app
 endif
 
 if ENABLE_DARSHAN
-SUBDIRS += $(MAYBE_DARSHAN)
+SUBDIRS += darshan
 endif
 
 if ENABLE_PROC_STREAMS
-SUBDIRS += $(MAYBE_PROC_STORE)
+SUBDIRS += proc_store
 endif
 
 if ENABLE_INFLUX
-MAYBE_INFLUX = influx
+SUBDIRS += influx
 endif
-SUBDIRS += $(MAYBE_INFLUX)
 
 if ENABLE_FLATFILE
-MAYBE_FLATFILE = store_flatfile
+SUBDIRS += store_flatfile
 endif
-SUBDIRS += $(MAYBE_FLATFILE)
 
 if ENABLE_RABBITV3
 libstore_rabbitv3_la_SOURCES = store_rabbitv3.c rabbit_utils.c rabbit_utils.h
@@ -121,7 +118,6 @@ SUBDIRS += avro_kafka
 endif
 
 SUBDIRS += stream_dump
-
 
 CLEANFILES = $(dist_man7_MANS)
 

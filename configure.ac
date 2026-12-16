@@ -147,8 +147,6 @@ OPTION_DEFAULT_ENABLE([zap], [ENABLE_ZAP])
 OPTION_DEFAULT_DISABLE([rdma], [ENABLE_RDMA])
 OPTION_DEFAULT_DISABLE([nola], [ENABLE_NOLA])
 OPTION_DEFAULT_DISABLE([ugni], [ENABLE_UGNI])
-dnl dnl OPTION_DEFAULT_DISABLE([sos], [ENABLE_SOS])
-dnl dnl OPTION_WITH_OR_BUILD([sos],[../sos],[sos/src sos/include ods/src ods/include])
 
 # PKG_PROG_PKG_CONFIG before all PKG_CHECK_MODULES may or not be called, per pkg.m4.
 m4_ifndef([PKG_CHECK_MODULES],
@@ -422,6 +420,15 @@ dnl linkstatus is not part of the cray_system_sampler
 OPTION_DEFAULT_DISABLE([aries_linkstatus], [ENABLE_ARIES_LINKSTATUS], [Requires gpcdr to be set up with status metrics])
 OPTION_DEFAULT_DISABLE([atasmart], [ENABLE_ATASMART])
 OPTION_DEFAULT_ENABLE([generic_sampler], [ENABLE_GENERIC_SAMPLER])
+dnl store_slurm and store_papi have always been built along with store_sos,
+dnl so --enable-sos (or --with-sos=<path>) also enables them, unless they are
+dnl explicitly disabled. Presetting enable_<feature> makes AC_ARG_ENABLE
+dnl treat the option as given, so this must come before the
+dnl OPTION_DEFAULT_DISABLE calls for those options.
+if test -z "$ENABLE_SOS_TRUE"; then
+	: ${enable_store_slurm=yes}
+	: ${enable_store_papi=yes}
+fi
 OPTION_DEFAULT_DISABLE([darshan], [ENABLE_DARSHAN])
 OPTION_DEFAULT_DISABLE([kokkos], [ENABLE_KOKKOS])
 OPTION_DEFAULT_DISABLE([proc-streams], [ENABLE_PROC_STREAMS])
@@ -430,6 +437,8 @@ OPTION_DEFAULT_DISABLE([ibm_occ], [ENABLE_IBM_OCC_SAMPLER])
 OPTION_DEFAULT_DISABLE([appinfo], [ENABLE_APPINFO])
 OPTION_DEFAULT_ENABLE([app-sampler], [ENABLE_APP_SAMPLER])
 OPTION_DEFAULT_DISABLE([store-app], [ENABLE_STORE_APP])
+OPTION_DEFAULT_DISABLE([store-slurm], [ENABLE_STORE_SLURM])
+OPTION_DEFAULT_DISABLE([store-papi], [ENABLE_STORE_PAPI])
 OPTION_DEFAULT_DISABLE([test_sampler], [ENABLE_TEST_SAMPLER])
 OPTION_DEFAULT_DISABLE([list_sampler], [ENABLE_LIST_SAMPLER])
 OPTION_DEFAULT_DISABLE([record_sampler], [ENABLE_RECORD_SAMPLER])
@@ -574,27 +583,16 @@ AS_IF([test "x$enable_tx2mon" != xno],[
 AM_CONDITIONAL([HAVE_TX2MON], [test "x$HAVE_TX2MON" = xyes])
 AM_CONDITIONAL([ENABLE_TX2MON], [test "$enable_tx2mon" = "yes"])
 
-if test -z "$ENABLE_SOS_TRUE"; then
-	dnl store_sos needs sos. ENABLE_SOS is also turned on by
-	dnl --with-sos=<path>, so this makes a bad sos path an error too.
-	REQUIRE_SOS=1
-fi
-if test -z "$ENABLE_KOKKOS_TRUE"; then
-	dnl kokkos needs sos (not the storesos).
-	REQUIRE_SOS=1
-fi
-if test -z "$ENABLE_DARSHAN_TRUE"; then
-        dnl darshan needs sos (not the storesos).
-        REQUIRE_SOS=1
-fi
-if test -z "$ENABLE_PROC_STREAMS_TRUE"; then
-        dnl linux_proc_sampler stream stores need sos
-        REQUIRE_SOS=1
-fi
-if test -z "$ENABLE_STORE_APP_TRUE"; then
-	dnl store_app needs sos (not the storesos).
-	REQUIRE_SOS=1
-fi
+dnl These all need sos. ENABLE_SOS (store_sos) is also turned on by
+dnl --with-sos=<path>, so this makes a bad sos path an error too.
+AS_IF([test -z "$ENABLE_SOS_TRUE" ||
+       test -z "$ENABLE_KOKKOS_TRUE" ||
+       test -z "$ENABLE_DARSHAN_TRUE" ||
+       test -z "$ENABLE_PROC_STREAMS_TRUE" ||
+       test -z "$ENABLE_STORE_APP_TRUE" ||
+       test -z "$ENABLE_STORE_SLURM_TRUE" ||
+       test -z "$ENABLE_STORE_PAPI_TRUE"],
+      [REQUIRE_SOS=1])
 
 dnl Other libraries
 OPTION_DEFAULT_DISABLE([gemini-gpcdr], [ENABLE_GEMINI_GPCDR]) dnl use gpcdr for gemini (not mutually exclusive)
@@ -739,7 +737,7 @@ AM_CONDITIONAL([HAVE_NETLINK], [test "x$have_netlink" = xyes])
 dnl Always look for sos, so that its availability is known, but only treat
 dnl a missing sos as an error when an enabled feature requires it
 dnl (REQUIRE_SOS is set). Use --without-sos to skip the check entirely.
-SOS_REQUIRED_BY="--enable-sos, --enable-kokkos, --enable-darshan, --enable-proc-streams, or --enable-store-app"
+SOS_REQUIRED_BY="--enable-sos, --enable-kokkos, --enable-darshan, --enable-proc-streams, --enable-store-app, --enable-store-slurm, or --enable-store-papi"
 have_sos=no
 if test "x$WITH_SOS" = "xno"; then
 	if test -n "$REQUIRE_SOS"; then
