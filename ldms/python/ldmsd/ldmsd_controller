@@ -3446,6 +3446,26 @@ class LdmsdCmdParser(Cmd.Cmd):
     def complete_listen(self, text, lien, begidx, endidx):
         return self.__complete_attr_list('listen', text)
 
+    def do_command_perm(self, arg):
+        """
+        Set which users may run configuration commands in-band.
+
+        This command is accepted only in configuration files given to
+        ldmsd with -c or -y. It cannot be run from ldmsd_controller.
+
+        Parameters:
+            name=  A comma-separated list of command names,
+                   e.g. prdcr_status,set_stats
+            perm=  One of:
+                     none - disabled for every in-band user, including root
+                     user - the daemon's user and root
+                     ug   - the daemon's user, group, and root
+                     all  - any authenticated user
+                     user_noroot - the daemon's user only, not root
+                     ug_noroot   - the daemon's user and group, not root
+        """
+        print("command_perm is only allowed in ldmsd configuration files.")
+
     def do_metric_sets_default_authz(self, arg):
         """
         Set the default authorization values for subsequently created metric sets

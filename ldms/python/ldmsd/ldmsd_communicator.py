@@ -182,6 +182,7 @@ LDMSD_CTRL_CMD_MAP = {'usage': {'req_attr': [], 'opt_attr': ['name']},
                       'profiling_enable' : {'req_attr' : [], 'opt_attr' : []},
                       'profiling_disable' : {'req_attr' : [], 'opt_attr' : []},
                       'profiling_reset' : {'req_attr' : [], 'opt_attr' : []},
+                      'command_perm' : {'req_attr' : ['name', 'perm'], 'opt_attr' : []},
                       ##### Failover. #####
                       'failover_config': {
                                 'req_attr': [
@@ -685,6 +686,7 @@ class LDMSD_Request(object):
     XPRT_STATS_RESET = 0x600 + 36
     THREAD_STATS_RESET = 0x600 + 37
     PROFILING_RESET = 0x600 + 38
+    COMMAND_PERM = 0x600 + 39
 
     FAILOVER_CONFIG        = 0x700
     FAILOVER_PEERCFG_START = 0x700  +  1
@@ -818,6 +820,7 @@ class LDMSD_Request(object):
             'xprt_stats_reset'    :  {'id' : XPRT_STATS_RESET},
             'profiling'    :  {'id' : PROFILING},
             'profiling_reset'    :  {'id' : PROFILING_RESET},
+            'command_perm'       :  {'id' : COMMAND_PERM},
             'thread_stats'  :  {'id' : THREAD_STATS},
             'thread_stats_reset'  :  {'id' : THREAD_STATS_RESET},
             'prdcr_stats'   :  {'id' : PRDCR_STATS},

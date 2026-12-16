@@ -176,6 +176,7 @@ enum ldmsd_request {
 	LDMSD_XPRT_STATS_RESET_REQ,
 	LDMSD_THREAD_STATS_RESET_REQ,
 	LDMSD_PROFILING_RESET_REQ,
+	LDMSD_COMMAND_PERM_REQ,
 
 	/* failover requests by user */
 	LDMSD_FAILOVER_CONFIG_REQ = 0x700, /* "failover_config" user command */
@@ -379,6 +380,13 @@ typedef struct ldmsd_cfg_xprt_s {
 	ldmsd_cfg_cleanup_fn_t cleanup_fn;
 	int trust; /* trust (to perform command expansion) */
 	int rsp_err; /* error from the response */
+	/*
+	 * For LDMSD_CFG_TYPE_FILE only: the in-band connection whose request
+	 * (e.g. `include`) caused this file to be processed, or NULL if the
+	 * file was given at start-up. When set, the commands in the file are
+	 * permission-checked against the credential of this connection.
+	 */
+	ldms_t origin;
 } *ldmsd_cfg_xprt_t;
 
 #define LINE_BUF_LEN 1024
@@ -483,6 +491,12 @@ void ldmsd_req_array_free(struct ldmsd_req_array *a);
  *         if the command does not exist.
  */
 uint32_t ldmsd_req_str2id(const char *verb);
+/*
+ * Like ldmsd_req_str2id(), but also accepts the names of requests that are
+ * not configuration file commands, e.g. "stream_publish". Only for naming
+ * a request whose permission is set by command_perm.
+ */
+uint32_t ldmsd_req_perm_str2id(const char *name);
 /**
  * \brief req_id to string (for debugging)
  */

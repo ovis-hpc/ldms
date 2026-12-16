@@ -996,6 +996,9 @@ typedef struct ldmsd_xprt_ctxt {
 } *ldmsd_xprt_ctxt_t;
 
 int process_config_file(const char *path, int *lineno, int trust);
+struct ldmsd_cfg_xprt_s;
+int process_include_file(const char *path, int *lineno,
+			 struct ldmsd_cfg_xprt_s *parent);
 
 int process_config_str(char *config_str, int *lno, int trust);
 

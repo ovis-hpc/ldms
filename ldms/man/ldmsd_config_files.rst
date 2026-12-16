@@ -245,6 +245,32 @@ the kernel metric file.
 
    No Parameters
 
+**command_perm** sets which users may run configuration commands in-band,
+i.e. over the network from **ldmsd_controller**, **ldmsctl**, or another
+program that uses the configuration protocol. It is accepted only in
+configuration files. See
+:ref:`ldmsd_command_perm(7) <ldmsd_command_perm>` for the permission
+model and the default permission of every command.
+
+   name=NAME[,NAME,...]
+      A comma-separated list of configuration command names, e.g.
+      ``prdcr_status,set_stats``.
+
+   perm=PERM
+      One of ``none``, ``user``, ``ug``, ``all``, ``user_noroot``, or
+      ``ug_noroot``.
+
+   Example:
+
+   ::
+
+      # Let any authenticated user query status
+      command_perm name=prdcr_status,updtr_status,strgp_status perm=all
+      # Let stream publishers that run as any user publish
+      command_perm name=stream_publish,stream_new perm=all
+      # Let root and the daemon's group add and start producers
+      command_perm name=prdcr_add,prdcr_start,prdcr_stop perm=ug
+
 IO Thread Pool
 ~~~~~~~~~~~~~~
 
@@ -418,4 +444,4 @@ A simple aggregator daemon configuration (agg.conf):
 SEE ALSO
 ========
 
-:ref:`ldmsd(8) <ldmsd>`, :ref:`ldmsd_controller(8) <ldmsd_controller>`, :ref:`ldms_authentication(7) <ldms_authentication>`, :ref:`ldms_quickstart(7) <ldms_quickstart>`, :ref:`ldmsd_event_based_storage(7) <ldmsd_event_based_storage>`
+:ref:`ldmsd(8) <ldmsd>`, :ref:`ldmsd_controller(8) <ldmsd_controller>`, :ref:`ldms_authentication(7) <ldms_authentication>`, :ref:`ldmsd_command_perm(7) <ldmsd_command_perm>`, :ref:`ldms_quickstart(7) <ldms_quickstart>`, :ref:`ldmsd_event_based_storage(7) <ldmsd_event_based_storage>`

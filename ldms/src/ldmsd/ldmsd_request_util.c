@@ -78,6 +78,7 @@ struct req_str_id req_str_id_table[] = {
 	{  "bridge_del",         LDMSD_PRDCR_DEL_REQ },
 	{  "bridge_start",       LDMSD_PRDCR_START_REQ },
 	{  "bridge_stop",        LDMSD_PRDCR_STOP_REQ },
+	{  "command_perm",       LDMSD_COMMAND_PERM_REQ  },
 	{  "config",             LDMSD_PLUGN_CONFIG_REQ  },
 	{  "daemon",             LDMSD_DAEMON_STATUS_REQ  },
 	{  "daemon_exit",        LDMSD_EXIT_DAEMON_REQ  },
@@ -201,6 +202,31 @@ struct req_str_id req_str_id_table[] = {
 };
 
 /*
+ * Names of requests that programs build directly by ID and that are not
+ * configuration file commands. These names are only for command_perm
+ * (see ldmsd_req_perm_str2id()). Several of these handlers assume an
+ * in-band LDMS transport, so they must not be added to req_str_id_table.
+ *
+ * bsearch() requires this table to be sorted by keyword.
+ * __ldmsd_request_util_init() sorts it at load time, but please
+ * keep it in alphabetical order here for readability.
+ */
+struct req_str_id perm_only_str_id_table[] = {
+	{  "advertise",              LDMSD_ADVERTISE_REQ  },
+	{  "cfg_cntr",               LDMSD_CFG_CNTR_REQ  },
+	{  "example",                LDMSD_EXAMPLE_REQ  },
+	{  "prdcr_listen_status",    LDMSD_PRDCR_LISTEN_STATUS_REQ  },
+	{  "setgroup_mod",           LDMSD_SETGROUP_MOD_REQ  },
+	{  "stats_reset",            LDMSD_STATS_RESET_REQ  },
+	{  "store_time_stats",       LDMSD_STORE_TIME_STATS_REQ  },
+	{  "store_time_stats_reset", LDMSD_STORE_TIME_STATS_RESET_REQ  },
+	{  "stream_new",             LDMSD_STREAM_NEW_REQ  },
+	{  "stream_publish",         LDMSD_STREAM_PUBLISH_REQ  },
+	{  "stream_unsubscribe",     LDMSD_STREAM_UNSUBSCRIBE_REQ  },
+	{  "strgp_pi_stats",         LDMSD_STRGP_PI_STATS_REQ  },
+};
+
+/*
  * bsearch() requires this table to be sorted by keyword.
  * __ldmsd_request_util_init() sorts it at load time, but please
  * keep it in alphabetical order here for readability.
@@ -286,6 +312,23 @@ uint32_t ldmsd_req_str2id(const char *verb)
 	return x->id;
 }
 
+uint32_t ldmsd_req_perm_str2id(const char *name)
+{
+	uint32_t id;
+	struct req_str_id key = {name, -1};
+	struct req_str_id *x;
+
+	id = ldmsd_req_str2id(name);
+	if (id != LDMSD_NOTSUPPORT_REQ)
+		return id;
+	x = bsearch(&key, perm_only_str_id_table,
+		    sizeof(perm_only_str_id_table)/sizeof(*perm_only_str_id_table),
+		    sizeof(*perm_only_str_id_table), (void *)req_str_id_cmp);
+	if (!x)
+		return LDMSD_NOTSUPPORT_REQ;
+	return x->id;
+}
+
 int32_t ldmsd_req_attr_str2id(const char *name)
 {
 	struct req_str_id key = {name, -1};
@@ -300,7 +343,7 @@ int32_t ldmsd_req_attr_str2id(const char *name)
 const char *ldmsd_req_id2str(enum ldmsd_request req_id)
 {
 	switch (req_id) {
-	case LDMSD_EXAMPLE_REQ  : return "EXAMPLE_REQ";
+	case LDMSD_EXAMPLE_REQ  : return "example";
 	case LDMSD_GREETING_REQ : return "GREETING_REQ";
 	case LDMSD_DUMP_CFG_REQ : return "DUMP_CFG_REQ";
 
@@ -330,7 +373,7 @@ const char *ldmsd_req_id2str(enum ldmsd_request req_id)
 	case LDMSD_STRGP_PRDCR_DEL_REQ  : return "STRGP_PRDCR_DEL_REQ";
 	case LDMSD_STRGP_METRIC_ADD_REQ : return "STRGP_METRIC_ADD_REQ";
 	case LDMSD_STRGP_METRIC_DEL_REQ : return "STRGP_METRIC_DEL_REQ";
-	case LDMSD_STRGP_PI_STATS_REQ   : return "STRGP_PI_STATS_REQ";
+	case LDMSD_STRGP_PI_STATS_REQ   : return "strgp_pi_stats";
 	case LDMSD_STORAGE_THR_SET_REQ  : return "STORAGE_THR_SET_REQ";
 	case LDMSD_STORAGE_MAX_Q_DEPTH_SET_REQ : return "STORAGE_MAX_Q_DEPTH_SET_REQ";
 
@@ -402,15 +445,15 @@ const char *ldmsd_req_id2str(enum ldmsd_request req_id)
 
 	/* Set Group Requests */
 	case LDMSD_SETGROUP_ADD_REQ : return "SETGROUP_ADD_REQ";
-	case LDMSD_SETGROUP_MOD_REQ : return "SETGROUP_MOD_REQ";
+	case LDMSD_SETGROUP_MOD_REQ : return "setgroup_mod";
 	case LDMSD_SETGROUP_DEL_REQ : return "SETGROUP_DEL_REQ";
 	case LDMSD_SETGROUP_INS_REQ : return "SETGROUP_INS_REQ";
 	case LDMSD_SETGROUP_RM_REQ  : return "SETGROUP_RM_REQ";
 
 	case LDMSD_STREAM_SUBSCRIBE_REQ : return "STREAM_SUBSCRIBE_REQ";
-	case LDMSD_STREAM_UNSUBSCRIBE_REQ:      return "LDMSD_STREAM_UNSUBSCRIBE_REQ";
-	case LDMSD_STREAM_PUBLISH_REQ : return "STREAM_PUBLISH_REQ";
-	case LDMSD_STREAM_NEW_REQ : return "STREAM_NEW_REQ";
+	case LDMSD_STREAM_UNSUBSCRIBE_REQ:      return "stream_unsubscribe";
+	case LDMSD_STREAM_PUBLISH_REQ : return "stream_publish";
+	case LDMSD_STREAM_NEW_REQ : return "stream_new";
 	case LDMSD_STREAM_STATUS_REQ : return "stream_status";
 	case LDMSD_STREAM_DISABLE_REQ : return "stream_disable";
 	case LDMSD_STREAM_ENABLE_REQ:	return "stream_enable";
@@ -426,7 +469,7 @@ const char *ldmsd_req_id2str(enum ldmsd_request req_id)
 	case LDMSD_ADVERTISER_START_REQ:	return "advertiser_start";
 	case LDMSD_ADVERTISER_STOP_REQ:	return "advertiser_stop";
 	case LDMSD_ADVERTISER_DEL_REQ:	return "advertiser_del";
-	case LDMSD_ADVERTISE_REQ:       return "LDMSD_ADVERTISE_REQ";
+	case LDMSD_ADVERTISE_REQ:       return "advertise";
 
 	case LDMSD_UPDATE_TIME_STATS_REQ:	return "update_time_stats";
 	case LDMSD_XPRT_STATS_REQ:	return "xprt_stats";
@@ -441,6 +484,7 @@ const char *ldmsd_req_id2str(enum ldmsd_request req_id)
 	case LDMSD_XPRT_STATS_RESET_REQ:	return "xprt_stats_reset";
 	case LDMSD_THREAD_STATS_RESET_REQ:	return "thread_stats_reset";
 	case LDMSD_PROFILING_RESET_REQ:	return "profiling_reset";
+	case LDMSD_COMMAND_PERM_REQ:	return "command_perm";
 	case LDMSD_UPDATE_TIME_STATS_RESET_REQ:	return "update_time_stats_reset";
 	case LDMSD_STORE_TIME_STATS_RESET_REQ:	return "store_time_stats_reset";
 	case LDMSD_STREAM_CLIENT_DUMP_RESET_REQ:	return "stream_client_dump_reset";
@@ -1553,6 +1597,9 @@ void __ldmsd_request_util_init()
 	qsort(req_str_id_table,
 	      sizeof(req_str_id_table)/sizeof(req_str_id_table[0]),
 	      sizeof(req_str_id_table[0]), (void*)req_str_id_cmp);
+	qsort(perm_only_str_id_table,
+	      sizeof(perm_only_str_id_table)/sizeof(perm_only_str_id_table[0]),
+	      sizeof(perm_only_str_id_table[0]), (void*)req_str_id_cmp);
 	qsort(attr_str_id_table,
 	      sizeof(attr_str_id_table)/sizeof(attr_str_id_table[0]),
 	      sizeof(attr_str_id_table[0]), (void*)req_str_id_cmp);
