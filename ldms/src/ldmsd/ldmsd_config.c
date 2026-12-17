@@ -190,32 +190,45 @@ struct ldmsd_plugin_generic * load_plugin(const char *plugin_name, bool renaming
 		/* Verify that this plugin hasn't already been loaded
 		 * with another configuration name */
 		ldmsd_cfgobj_sampler_t sampler;
-		for (sampler = ldmsd_sampler_first(); sampler; sampler = ldmsd_sampler_next(sampler)) {
-			if (0 == strcmp(sampler->plugin->name, plugin_name)) {
-				ovis_log(config_log, OVIS_LERROR,
-					 "The single instance plugin '%s' has already been loaded.\n",
-					 plugin_name);
-				goto err_2;
-			}
-		}
 		ldmsd_cfgobj_store_t store;
-		for (store = ldmsd_store_first(); store; store = ldmsd_store_next(store)) {
-			if (0 == strcmp(store->plugin->name, plugin_name)) {
-				ovis_log(config_log, OVIS_LERROR,
-					 "The single instance plugin '%s' has already been loaded.\n",
-					 plugin_name);
-				goto err_2;
-			}
-		}
 		ldmsd_cfgobj_generic_t gen;
-		for (gen = ldmsd_generic_first(); gen; gen = ldmsd_generic_next(gen)) {
-			if (0 == strcmp(gen->plugin->name, plugin_name)) {
-				ovis_log(config_log, OVIS_LERROR,
-					 "The single instance plugin '%s' has already been loaded.\n",
-					 plugin_name);
-				ldmsd_generic_put(gen, "iter");
-				goto err_2;
+		switch (plugin->api->type) {
+		case LDMSD_PLUGIN_SAMPLER:
+			for (sampler = ldmsd_sampler_first(); sampler; sampler = ldmsd_sampler_next(sampler)) {
+				if (0 == strcmp(sampler->plugin->name, plugin_name)) {
+					ovis_log(config_log, OVIS_LERROR,
+						 "The single instance plugin '%s' has already been loaded.\n",
+						 plugin_name);
+					ldmsd_sampler_put(sampler, "iter");
+					goto err_2;
+				}
 			}
+			break;
+		case LDMSD_PLUGIN_STORE:
+			for (store = ldmsd_store_first(); store; store = ldmsd_store_next(store)) {
+				if (0 == strcmp(store->plugin->name, plugin_name)) {
+					ovis_log(config_log, OVIS_LERROR,
+						 "The single instance plugin '%s' has already been loaded.\n",
+						 plugin_name);
+					ldmsd_store_put(store, "iter");
+					goto err_2;
+				}
+			}
+			break;
+		case LDMSD_PLUGIN_GENERIC:
+			for (gen = ldmsd_generic_first(); gen; gen = ldmsd_generic_next(gen)) {
+				if (0 == strcmp(gen->plugin->name, plugin_name)) {
+					ovis_log(config_log, OVIS_LERROR,
+						 "The single instance plugin '%s' has already been loaded.\n",
+						 plugin_name);
+					ldmsd_generic_put(gen, "iter");
+					goto err_2;
+				}
+			}
+			break;
+		default:
+			/* Invalid types are rejected by the caller */
+			break;
 		}
 	}
 
