@@ -364,38 +364,38 @@ static void tx_errs_cb(curated_metrics_t mi, ldms_mval_t v) {
  * any other field of that record is selected.
  */
 static const struct cm_s metric_list[] = {
-	{ "free",     1, SRC_MEMINFO, LDMS_V_D64, free_cb, "%" },
-	{ "buff",     1, SRC_MEMINFO, LDMS_V_D64, buff_cb, "%" },
-	{ "cached",   1, SRC_MEMINFO, LDMS_V_D64, cached_cb, "%" },
-	{ "inactive", 1, SRC_MEMINFO, LDMS_V_D64, inactive_cb, "%" },
-	{ "active",   1, SRC_MEMINFO, LDMS_V_D64, active_cb, "%" },
-	{ "dirty",    1, SRC_MEMINFO, LDMS_V_D64, dirty_cb, "%" },
-	{ "writeback", 1, SRC_MEMINFO, LDMS_V_D64, writeback_cb, "%" },
-	{ "MemTotal", 1, SRC_MEMINFO, LDMS_V_U64, memtotal_cb, "kB" },
-	{ "load1min", 1, SRC_LOADAVG, LDMS_V_D64, load1_cb, "avg/1min" },
-	{ "load5min", 1, SRC_LOADAVG, LDMS_V_D64, load5_cb, "avg/5min" },
-	{ "load15min", 1, SRC_LOADAVG, LDMS_V_D64, load15_cb, "avg/15min" },
-	{ "runnable", 1, SRC_LOADAVG, LDMS_V_U64, run_cb, "count" },
-	{ "scheduling_entities", 1, SRC_LOADAVG, LDMS_V_U64, sched_ent_cb, "count" },
-	{ "newest_pid", 1, SRC_LOADAVG, LDMS_V_U64, new_pid_cb, "pid" },
-	{ "cpu_name", 0, SRC_STAT, LDMS_V_CHAR_ARRAY, NULL, "" },
-	{ "idle", 0, SRC_STAT, LDMS_V_D64, idle_cb, "%" },
-	{ "sys", 0, SRC_STAT, LDMS_V_D64, sys_cb, "%" },
-	{ "user", 0, SRC_STAT, LDMS_V_D64, user_cb, "%" },
-	{ "iowait", 0, SRC_STAT, LDMS_V_D64, iowait_cb, "%" },
-	{ "interrupts", 1, SRC_STAT, LDMS_V_D64, intr_cb, "intr/sec" },
-	{ "context_sw", 1, SRC_STAT, LDMS_V_D64, ctxt_cb, "ctxt_sw/sec" },
-	{ "fork", 1, SRC_STAT, LDMS_V_D64, fork_cb, "forks/sec" },
-	{ "procs_running", 1, SRC_STAT, LDMS_V_U64, procs_run_cb, "count" },
-	{ "procs_blocked", 1, SRC_STAT, LDMS_V_U64, procs_block_cb, "count" },
-	{ "iface_name", 0, SRC_NETDEV, LDMS_V_CHAR_ARRAY, NULL, "" },
-	{ "rx_bytes", 0, SRC_NETDEV, LDMS_V_D64, rxb_cb, "rx_bytes/sec" },
-	{ "rx_packets", 0, SRC_NETDEV, LDMS_V_D64, rx_packets_cb, "rx_packets/sec" },
-	{ "rx_errs", 0, SRC_NETDEV, LDMS_V_D64, rx_errs_cb, "rx_errs/sec" },
-	{ "rx_drop", 0, SRC_NETDEV, LDMS_V_D64, rx_drop_cb, "rx_drop/sec" },
-	{ "tx_bytes", 0, SRC_NETDEV, LDMS_V_D64, txb_cb, "tx_bytes/sec" },
-	{ "tx_packets", 0, SRC_NETDEV, LDMS_V_D64, txp_cb, "tx_packets/sec" },
-	{ "tx_errs", 0, SRC_NETDEV, LDMS_V_D64, tx_errs_cb, "tx_errs/sec" }
+	{ "mem.free", 1, SRC_MEMINFO, LDMS_V_D64, free_cb, "%" },
+	{ "mem.buff", 1, SRC_MEMINFO, LDMS_V_D64, buff_cb, "%" },
+	{ "mem.cached", 1, SRC_MEMINFO, LDMS_V_D64, cached_cb, "%" },
+	{ "mem.inactive", 1, SRC_MEMINFO, LDMS_V_D64, inactive_cb, "%" },
+	{ "mem.active", 1, SRC_MEMINFO, LDMS_V_D64, active_cb, "%" },
+	{ "mem.dirty", 1, SRC_MEMINFO, LDMS_V_D64, dirty_cb, "%" },
+	{ "mem.writeback", 1, SRC_MEMINFO, LDMS_V_D64, writeback_cb, "%" },
+	{ "mem.total", 1, SRC_MEMINFO, LDMS_V_U64, memtotal_cb, "kB" },
+	{ "load.1min", 1, SRC_LOADAVG, LDMS_V_D64, load1_cb, "avg/1min" },
+	{ "load.5min", 1, SRC_LOADAVG, LDMS_V_D64, load5_cb, "avg/5min" },
+	{ "load.15min", 1, SRC_LOADAVG, LDMS_V_D64, load15_cb, "avg/15min" },
+	{ "load.runnable", 1, SRC_LOADAVG, LDMS_V_U64, run_cb, "count" },
+	{ "load.scheduling_entities", 1, SRC_LOADAVG, LDMS_V_U64, sched_ent_cb, "count" },
+	{ "load.newest_pid", 1, SRC_LOADAVG, LDMS_V_U64, new_pid_cb, "pid" },
+	{ "stat.cpu.name", 0, SRC_STAT, LDMS_V_CHAR_ARRAY, NULL, "" },
+	{ "stat.cpu.idle", 0, SRC_STAT, LDMS_V_D64, idle_cb, "%" },
+	{ "stat.cpu.sys", 0, SRC_STAT, LDMS_V_D64, sys_cb, "%" },
+	{ "stat.cpu.user", 0, SRC_STAT, LDMS_V_D64, user_cb, "%" },
+	{ "stat.cpu.iowait", 0, SRC_STAT, LDMS_V_D64, iowait_cb, "%" },
+	{ "stat.sched.interrupts", 1, SRC_STAT, LDMS_V_D64, intr_cb, "intr/sec" },
+	{ "stat.sched.context_sw", 1, SRC_STAT, LDMS_V_D64, ctxt_cb, "ctxt_sw/sec" },
+	{ "stat.sched.fork", 1, SRC_STAT, LDMS_V_D64, fork_cb, "forks/sec" },
+	{ "stat.sched.running", 1, SRC_STAT, LDMS_V_U64, procs_run_cb, "count" },
+	{ "stat.sched.procs_blocked", 1, SRC_STAT, LDMS_V_U64, procs_block_cb, "count" },
+	{ "iface.name", 0, SRC_NETDEV, LDMS_V_CHAR_ARRAY, NULL, "" },
+	{ "iface.rx_bytes", 0, SRC_NETDEV, LDMS_V_D64, rxb_cb, "rx_bytes/sec" },
+	{ "iface.rx_packets", 0, SRC_NETDEV, LDMS_V_D64, rx_packets_cb, "rx_packets/sec" },
+	{ "iface.rx_errs", 0, SRC_NETDEV, LDMS_V_D64, rx_errs_cb, "rx_errs/sec" },
+	{ "iface.rx_drop", 0, SRC_NETDEV, LDMS_V_D64, rx_drop_cb, "rx_drop/sec" },
+	{ "iface.tx_bytes", 0, SRC_NETDEV, LDMS_V_D64, txb_cb, "tx_bytes/sec" },
+	{ "iface.tx_packets", 0, SRC_NETDEV, LDMS_V_D64, txp_cb, "tx_packets/sec" },
+	{ "iface.tx_errs", 0, SRC_NETDEV, LDMS_V_D64, tx_errs_cb, "tx_errs/sec" }
 };
 
 _Static_assert(ARRAY_LEN(metric_list) == NUM_METRICS,
@@ -589,6 +589,11 @@ static void reset_selection(curated_metrics_t mi)
 /* Rewind (or open) the file for src. */
 static FILE *src_file(curated_metrics_t mi, enum cm_src src, int *rc)
 {
+	if (src == SRC_LOADAVG && mi->fp[src]) {
+		/* force a reopen for /proc/loadavg */
+		fclose(mi->fp[src]);
+		mi->fp[src] = NULL;
+	}
 	if (mi->fp[src]) {
 		rewind(mi->fp[src]);
 		return mi->fp[src];
@@ -677,7 +682,7 @@ static int create_metric_set(curated_metrics_t mi)
 			}
 		}
 		if (m->vtype == LDMS_V_CHAR_ARRAY) {
-			id = ldms_record_metric_add(rec[src], m->name, m->name,
+			id = ldms_record_metric_add(rec[src], m->name, m->unit,
 						    m->vtype, IFNAMSIZ);
 			if (id >= 0)
 				mi->name_id[src] = id;
