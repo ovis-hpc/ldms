@@ -2933,114 +2933,6 @@ static int prdcr_set_status_handler(ldmsd_req_ctxt_t reqc)
 	return rc;
 }
 
-/*
- * Storage policies that name a generic plugin.
- *
- * Generic plugins cannot be used by a storage policy, but older
- * configurations still issue strgp_add (followed by strgp_prdcr_add,
- * strgp_start, ...) for plugins that used to be registered as stores. For
- * backwards compatibility strgp_add accepts such a policy, logs a
- * deprecation warning and records only its name here, without creating a
- * storage policy. The other strgp commands that name a recorded policy
- * also log a deprecation warning and succeed without doing anything.
- */
-struct generic_strgp {
-	char *name;	/* storage policy name */
-	char *plugin;	/* generic plugin instance named by strgp_add */
-	LIST_ENTRY(generic_strgp) entry;
-};
-static LIST_HEAD(, generic_strgp) generic_strgp_list =
-				LIST_HEAD_INITIALIZER(generic_strgp_list);
-static pthread_mutex_t generic_strgp_lock = PTHREAD_MUTEX_INITIALIZER;
-
-/* Caller must hold generic_strgp_lock */
-static struct generic_strgp *__generic_strgp_find(const char *name)
-{
-	struct generic_strgp *gs;
-	LIST_FOREACH(gs, &generic_strgp_list, entry) {
-		if (0 == strcmp(gs->name, name))
-			return gs;
-	}
-	return NULL;
-}
-
-/*
- * If \c name is a storage policy recorded by strgp_add for a generic
- * plugin, log a deprecation warning for \c cmd and return 1. If \c del is
- * set, also forget the policy. Otherwise return 0.
- */
-int ldmsd_generic_strgp_deprecated(const char *cmd, const char *name,
-				   int del)
-{
-	struct generic_strgp *gs;
-
-	pthread_mutex_lock(&generic_strgp_lock);
-	gs = __generic_strgp_find(name);
-	if (!gs) {
-		pthread_mutex_unlock(&generic_strgp_lock);
-		return 0;
-	}
-	ovis_log(config_log, OVIS_LWARN,
-		 "'%s name=%s' is deprecated and has no effect: the storage "
-		 "policy names the generic plugin '%s', which is not used by "
-		 "storage policies. Remove this command from the "
-		 "configuration.\n", cmd, name, gs->plugin);
-	if (del) {
-		LIST_REMOVE(gs, entry);
-		free(gs->name);
-		free(gs->plugin);
-		free(gs);
-	}
-	pthread_mutex_unlock(&generic_strgp_lock);
-	return 1;
-}
-
-/*
- * strgp_add for a generic plugin: record the policy name and log a
- * deprecation warning. Returns 0 or an errno.
- */
-static int __generic_strgp_add(const char *name, const char *plugin)
-{
-	struct generic_strgp *gs;
-	ldmsd_strgp_t strgp;
-	int rc = 0;
-
-	pthread_mutex_lock(&generic_strgp_lock);
-	strgp = ldmsd_strgp_find(name);
-	if (strgp) {
-		ldmsd_strgp_put(strgp, "find");
-		rc = EEXIST;
-		goto out;
-	}
-	if (__generic_strgp_find(name)) {
-		rc = EEXIST;
-		goto out;
-	}
-	gs = calloc(1, sizeof(*gs));
-	if (!gs) {
-		rc = ENOMEM;
-		goto out;
-	}
-	gs->name = strdup(name);
-	gs->plugin = strdup(plugin);
-	if (!gs->name || !gs->plugin) {
-		free(gs->name);
-		free(gs->plugin);
-		free(gs);
-		rc = ENOMEM;
-		goto out;
-	}
-	LIST_INSERT_HEAD(&generic_strgp_list, gs, entry);
-	ovis_log(config_log, OVIS_LWARN,
-		 "'strgp_add name=%s plugin=%s' is deprecated and has no "
-		 "effect: '%s' is a generic plugin, which is not used by "
-		 "storage policies. Remove this storage policy from the "
-		 "configuration.\n", name, plugin, plugin);
- out:
-	pthread_mutex_unlock(&generic_strgp_lock);
-	return rc;
-}
-
 static int strgp_add_handler(ldmsd_req_ctxt_t reqc)
 {
 	char *attr_name, *name, *plugin, *container, *schema, *interval, *regex;
@@ -3115,18 +3007,6 @@ static int strgp_add_handler(ldmsd_req_ctxt_t reqc)
 
 	ldmsd_cfgobj_store_t store = ldmsd_store_find_get(plugin);
 	if (!store) {
-		ldmsd_cfgobj_generic_t gen = ldmsd_generic_find_get(plugin);
-		if (gen) {
-			ldmsd_generic_find_put(gen);
-			reqc->errcode = __generic_strgp_add(name, plugin);
-			if (reqc->errcode == EEXIST)
-				cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
-					       "The strgp %s already exists.", name);
-			else if (reqc->errcode)
-				cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
-					       "Memory allocation failed.");
-			goto generic_reply;
-		}
 		reqc->errcode = ENOENT;
 		cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
 				"The plugin %s does not exist. Forgot load?\n", plugin);
@@ -3143,17 +3023,7 @@ static int strgp_add_handler(ldmsd_req_ctxt_t reqc)
 	if (perm_s)
 		perm = strtol(perm_s, NULL, 0);
 
-	pthread_mutex_lock(&generic_strgp_lock);
-	if (__generic_strgp_find(name)) {
-		pthread_mutex_unlock(&generic_strgp_lock);
-		ldmsd_store_find_put(store);
-		reqc->errcode = EEXIST;
-		cnt = Snprintf(&reqc->line_buf, &reqc->line_len,
-			       "The strgp %s already exists.", name);
-		goto generic_reply;
-	}
 	ldmsd_strgp_t strgp = ldmsd_strgp_new_with_auth(name, uid, gid, perm);
-	pthread_mutex_unlock(&generic_strgp_lock);
 	if (!strgp) {
 		if (errno == EEXIST)
 			goto eexist;
@@ -3242,7 +3112,6 @@ einval:
 send_reply:
 	if (reqc->errcode)
 		ldmsd_strgp_del(name, &sec_ctxt);
-generic_reply:
 	ldmsd_send_req_response(reqc, reqc->line_buf);
 	free(name);
 	free(plugin);
@@ -3271,9 +3140,6 @@ static int strgp_del_handler(ldmsd_req_ctxt_t reqc)
 				"by strgp_del.");
 		goto send_reply;
 	}
-
-	if (ldmsd_generic_strgp_deprecated("strgp_del", name, 1))
-		goto send_reply;
 
 	ldmsd_req_ctxt_sec_get(reqc, &sctxt);
 
@@ -3324,9 +3190,6 @@ static int strgp_prdcr_add_handler(ldmsd_req_ctxt_t reqc)
 	regex_str = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_REGEX);
 	if (!regex_str)
 		goto einval;
-
-	if (ldmsd_generic_strgp_deprecated("strgp_prdcr_add", name, 0))
-		goto send_reply;
 
 	ldmsd_req_ctxt_sec_get(reqc, &sctxt);
 	reqc->errcode = ldmsd_strgp_prdcr_add(name, regex_str,
@@ -3391,9 +3254,6 @@ static int strgp_prdcr_del_handler(ldmsd_req_ctxt_t reqc)
 	if (!regex_str)
 		goto einval;
 
-	if (ldmsd_generic_strgp_deprecated("strgp_prdcr_del", name, 0))
-		goto send_reply;
-
 	ldmsd_req_ctxt_sec_get(reqc, &sctxt);
 	reqc->errcode = ldmsd_strgp_prdcr_del(name, regex_str, &sctxt);
 	switch (reqc->errcode) {
@@ -3457,9 +3317,6 @@ static int strgp_metric_add_handler(ldmsd_req_ctxt_t reqc)
 	metric_name = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_METRIC);
 	if (!metric_name)
 		goto einval;
-
-	if (ldmsd_generic_strgp_deprecated("strgp_metric_add", name, 0))
-		goto send_reply;
 
 	ldmsd_req_ctxt_sec_get(reqc, &sctxt);
 	reqc->errcode = ldmsd_strgp_metric_add(name, metric_name, &sctxt);
@@ -3527,9 +3384,6 @@ static int strgp_metric_del_handler(ldmsd_req_ctxt_t reqc)
 	if (!metric_name)
 		goto einval;
 
-	if (ldmsd_generic_strgp_deprecated("strgp_metric_del", name, 0))
-		goto send_reply;
-
 	ldmsd_req_ctxt_sec_get(reqc, &sctxt);
 
 	reqc->errcode = ldmsd_strgp_metric_del(name, metric_name, &sctxt);
@@ -3593,9 +3447,6 @@ static int strgp_start_handler(ldmsd_req_ctxt_t reqc)
 		goto send_reply;
 	}
 
-	if (ldmsd_generic_strgp_deprecated("strgp_start", name, 0))
-		goto send_reply;
-
 	ldmsd_req_ctxt_sec_get(reqc, &sctxt);
 	reqc->errcode = ldmsd_strgp_start(name, &sctxt);
 	switch (reqc->errcode) {
@@ -3643,9 +3494,6 @@ static int strgp_stop_handler(ldmsd_req_ctxt_t reqc)
 				attr_name, "strgp_stop");
 		goto send_reply;
 	}
-
-	if (ldmsd_generic_strgp_deprecated("strgp_stop", name, 0))
-		goto send_reply;
 
 	ldmsd_req_ctxt_sec_get(reqc, &sctxt);
 	reqc->errcode = ldmsd_strgp_stop(name, &sctxt);
@@ -5526,31 +5374,6 @@ static char *plugin_type_str(enum ldmsd_plugin_type type)
 
 extern int ldmsd_load_plugin(char *instance_name, char *plugin_name, char *errstr, size_t errlen);
 extern int ldmsd_term_plugin(char *instance_name);
-
-/*
- * Generic plugins are not scheduled, so start and stop have no effect on
- * them. Older configurations may still issue start/stop against plugins that
- * used to be registered as samplers or stores, so accept the command and
- * warn rather than fail.
- *
- * Returns 1 if instance_name is a generic plugin (and the warning was
- * logged), 0 otherwise.
- */
-static int __generic_plugn_start_stop_deprecated(const char *cmd,
-						 const char *instance_name)
-{
-	ldmsd_cfgobj_generic_t gen = ldmsd_generic_find_get(instance_name);
-	if (!gen)
-		return 0;
-	ovis_log(config_log, OVIS_LWARN,
-		 "'%s name=%s' is deprecated and has no effect: '%s' is a "
-		 "generic plugin, which is not started or stopped. Remove "
-		 "this command from the configuration.\n",
-		 cmd, instance_name, gen->plugin->name);
-	ldmsd_generic_find_put(gen);
-	return 1;
-}
-
 static int plugn_start_handler(ldmsd_req_ctxt_t reqc)
 {
 	char *instance_name = NULL;
@@ -5564,10 +5387,6 @@ static int plugn_start_handler(ldmsd_req_ctxt_t reqc)
 	instance_name = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_NAME);
 	if (!instance_name)
 		goto einval;
-	if (__generic_plugn_start_stop_deprecated("start", instance_name)) {
-		reqc->errcode = 0;
-		goto send_reply;
-	}
 	attr_name = "interval";
 	interval_us = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_INTERVAL);
 	if (!interval_us)
@@ -5640,11 +5459,6 @@ static int plugn_stop_handler(ldmsd_req_ctxt_t reqc)
 	instance_name = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_NAME);
 	if (!instance_name)
 		goto einval;
-
-	if (__generic_plugn_start_stop_deprecated("stop", instance_name)) {
-		reqc->errcode = 0;
-		goto send_reply;
-	}
 
 	reqc->errcode = ldmsd_sampler_stop(instance_name);
 	if (reqc->errcode == 0) {

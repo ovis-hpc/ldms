@@ -1405,17 +1405,8 @@ int __req_filter_failover(ldmsd_req_ctxt_t reqc, void *ctxt)
 		rc = __req_deferred_start(reqc, LDMSD_CFGOBJ_UPDTR);
 		break;
 	case LDMSD_STRGP_START_REQ:
-	{
-		char *name = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_NAME);
-		if (name && ldmsd_generic_strgp_deprecated("strgp_start", name, 0)) {
-			free(name);
-			rc = 0;
-			break;
-		}
-		free(name);
 		rc = __req_deferred_start(reqc, LDMSD_CFGOBJ_STRGP);
 		break;
-	}
 	case LDMSD_PRDCR_LISTEN_START_REQ:
 		rc = __req_deferred_start(reqc, LDMSD_CFGOBJ_PRDCR_LISTEN);
 		break;

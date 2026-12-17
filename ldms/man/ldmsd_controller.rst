@@ -226,9 +226,8 @@ Start a sampler plugin
         thread to work on. The default is 0 (i.e. share sampling
         threads).
 
-   Generic plugins are not scheduled. Calling **start** on a generic
-   plugin instance has no effect other than logging a deprecation
-   warning.
+   Generic plugins are not scheduled, so **start** fails for a
+   generic plugin instance.
 
 Stop a sampler plugin
 ---------------------
@@ -238,9 +237,6 @@ Stop a sampler plugin
    **name** *name*
       |
       | The plugin name.
-
-   Calling **stop** on a generic plugin instance has no effect other
-   than logging a deprecation warning.
 
 AUTHENTICATION COMMAND SYNTAX
 =============================
@@ -772,10 +768,8 @@ Create a Storage Policy and open/create the storage instance.
 
    **plugin** *plugin*
       |
-      | The name of the storage backend. If *plugin* is a generic
-        plugin instance, no storage policy is created and only a
-        deprecation warning is logged. The other **strgp_** commands
-        for that policy name likewise only log a deprecation warning.
+      | The name of the storage backend. This must be a store plugin
+        instance; a generic plugin instance cannot be used.
 
    **[container** *container*\ **]**
       |

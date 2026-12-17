@@ -1595,12 +1595,6 @@ static inline const char *ldmsd_strgp_state_str(enum ldmsd_strgp_state state) {
 }
 int ldmsd_strgp_stop(const char *strgp_name, ldmsd_sec_ctxt_t ctxt);
 int ldmsd_strgp_start(const char *name, ldmsd_sec_ctxt_t ctxt);
-/*
- * If \c name is a storage policy that strgp_add accepted for a generic
- * plugin (a deprecated no-op), log a deprecation warning for \c cmd and
- * return 1; if \c del is set, also forget the policy. Otherwise return 0.
- */
-int ldmsd_generic_strgp_deprecated(const char *cmd, const char *name, int del);
 
 int __ldmsd_strgp_start(ldmsd_strgp_t strgp, ldmsd_sec_ctxt_t ctxt);
 int __ldmsd_strgp_stop(ldmsd_strgp_t strgp, ldmsd_sec_ctxt_t ctxt);

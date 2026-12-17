@@ -730,11 +730,8 @@ are in ``ldms/src/ldmsd/ldmsd.h``; the helper API is in ``ldmsd_plug_api.h``.
 Set ``LDMSD_PLUGIN_MULTI_INSTANCE`` in ``.base.flags`` so several instances can
 load. Use ``ldmsd_plug_log_get(handle)`` for logging.
 
-The ``start`` and ``stop`` commands do nothing for a generic plugin instance
-except log a deprecation warning, so older configurations that still start a
-plugin that has since become generic keep working. Likewise, ``strgp_add``
-with a generic plugin creates no storage policy and only logs a deprecation
-warning, and the other ``strgp_*`` commands for that policy name do the same.
+A generic plugin instance cannot be started or stopped with ``start`` and
+``stop``, and cannot be named as the ``plugin`` of a storage policy.
 
 **Sampler pattern.** In ``config``: build a schema (``ldms_schema_new``,
 ``ldms_schema_metric_add``, ``ldms_schema_meta_add``, and the record and list
