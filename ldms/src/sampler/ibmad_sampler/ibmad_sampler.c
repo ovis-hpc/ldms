@@ -459,9 +459,10 @@ static void metrics_tree_refresh()
 				continue;
 			}
 
-			if (ca.ports[j]->link_layer == NULL || ca.ports[j]->link_layer[0] != 'I') {
-				ovis_log(mylog, OVIS_LDEBUG, " metric_tree_refresh() skipping non-InfiniBand link-layer ca %s port %d\n",
-					ca.ports[j]->ca_name, ca.ports[j]->portnum);
+			if (ca.ports[j]->link_layer == NULL ||
+				strncmp(ca.ports[j]->link_layer, "InfiniBand", 10) != 0) {
+				ovis_log(mylog, OVIS_LDEBUG, " metric_tree_refresh() skipping %s link-layer ca %s port %d\n",
+					ca.ports[j]->link_layer, ca.ports[j]->ca_name, ca.ports[j]->portnum);
 				continue;
 			}
 
