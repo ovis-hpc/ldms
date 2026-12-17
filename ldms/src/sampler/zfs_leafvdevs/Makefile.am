@@ -16,7 +16,7 @@ COMMON_LIBADD = -lsampler_base -lldms -lovis_util -lcoll \
 		@LDFLAGS_GETTIME@
 
 libzfs_leafvdevs_la_SOURCES = zfs_leafvdevs.c
-libzfs_leafvdevs_la_LIBADD = $(COMMON_LIBADD)
+libzfs_leafvdevs_la_LIBADD = $(COMMON_LIBADD) -lzfs -lnvpair
 pkglib_LTLIBRARIES += libzfs_leafvdevs.la
 dist_man7_MANS = ldms-sampler_zfs_leafvdevs.man
 

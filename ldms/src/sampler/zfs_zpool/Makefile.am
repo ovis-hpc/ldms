@@ -16,7 +16,7 @@ COMMON_LIBADD = -lsampler_base -lldms -lovis_util -lcoll \
 		@LDFLAGS_GETTIME@
 
 libzfs_zpool_la_SOURCES = zfs_zpool.c
-libzfs_zpool_la_LIBADD = $(COMMON_LIBADD)
+libzfs_zpool_la_LIBADD = $(COMMON_LIBADD) -lzfs -lnvpair
 
 pkglib_LTLIBRARIES += libzfs_zpool.la
 dist_man7_MANS = ldms-sampler_zfs_zpool.man
