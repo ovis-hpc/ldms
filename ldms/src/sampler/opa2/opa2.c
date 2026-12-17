@@ -206,6 +206,14 @@ static int create_hfi_port( umad_ca_t *cap, int port_number) {
 				cap->ca_name, port_number);
 		return EINVAL;
 	}
+	if (cap->ports[port_number]->link_layer != NULL &&
+	    strncmp(cap->ports[port_number]->link_layer, "InfiniBand", 10) != 0) {
+		ovis_log(mylog, OVIS_LDEBUG, "skipping ca %s port %d link_layer \"%s\" (link_layer is not \"InfiniBand\")\n",
+			cap->ports[port_number]->ca_name,
+			cap->ports[port_number]->portnum,
+			cap->ports[port_number]->link_layer);
+		return 0;
+	}
 	struct hfi_port_comb *newport = calloc(1, sizeof(struct hfi_port_comb));
 	if (!newport || ! cap || port_number < 1) {
 		return ENOMEM;
@@ -316,6 +324,12 @@ static void clone_base_del(base_data_t base)
 {
 	assert(base->set != cfg_base->set);
 	assert(base->instance_name != cfg_base->instance_name);
+
+	assert(base->cfg_name == cfg_base->cfg_name);
+	base->cfg_name = NULL;
+
+	assert(base->job_set_name == cfg_base->job_set_name);
+	base->job_set_name = NULL;
 
 	assert(base->schema == cfg_base->schema);
 	base->schema = NULL;
