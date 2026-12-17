@@ -1011,7 +1011,12 @@ AC_ARG_ENABLE([zfs],
     [AS_HELP_STRING([--enable-zfs], [require the zfs related plugins @<:@default=check@:>@])],
     [],
     [enable_zfs="check"])
-AC_SEARCH_LIBS([zpool_vdev_name], [zfs],[HAVE_ZFS=yes])
+dnl Check for libzfs without adding -lzfs to LIBS; only the zfs plugins
+dnl should link against it (via their _LIBADD in the zfs_* Makefile.am).
+HAVE_ZFS=no
+zfs_save_LIBS="$LIBS"
+AC_SEARCH_LIBS([zpool_vdev_name], [zfs], [HAVE_ZFS=yes])
+LIBS="$zfs_save_LIBS"
 AM_CONDITIONAL([ENABLE_ZFS], [test "x$enable_zfs" != xno -a "x$HAVE_ZFS" = xyes])
 AS_IF([test "x$enable_zfs" = xyes],[
     AS_IF([test "x$HAVE_ZFS" = xno],
