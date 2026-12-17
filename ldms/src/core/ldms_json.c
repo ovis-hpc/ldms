@@ -370,7 +370,7 @@ static int fprint_record_json(FILE *fp, ldms_mval_t rec_inst)
  *   <value>, <value>, ... <value>
  * ]
  */
-static int fprint_list_json(FILE *fp, ldms_set_t s, ldms_mval_t list_mval)
+static int fprint_list_json(FILE *fp, ldms_set_t s, int list_idx, ldms_mval_t list_mval)
 {
 	enum ldms_value_type item_type;
 	ldms_mval_t list_entry;
@@ -378,7 +378,7 @@ static int fprint_list_json(FILE *fp, ldms_set_t s, ldms_mval_t list_mval)
 	int item_count = 0;
 	int cnt;
 
-	cnt = fprintf(fp, "[");
+	cnt = fprintf(fp, "{");
 	if (cnt <= 0)
 		return cnt;
 
@@ -393,12 +393,14 @@ static int fprint_list_json(FILE *fp, ldms_set_t s, ldms_mval_t list_mval)
 		}
 		switch (item_type) {
 		case LDMS_V_RECORD_INST:
+			/* Records don't have names, we have to construct a name from the containing list name */
+			fprintf(fp,"\"%s_%d\" : ", ldms_metric_name_get(s, list_idx), item_count);
 			cnt = fprint_record_json(fp, list_entry);
 			if (cnt <= 0)
 				return cnt;
 			break;
 		case LDMS_V_LIST:
-			cnt = fprint_list_json(fp, s, list_entry);
+			cnt = fprint_list_json(fp, s, item_count, list_entry);
 			if (cnt <= 0)
 				return cnt;
 			break;
@@ -412,15 +414,15 @@ static int fprint_list_json(FILE *fp, ldms_set_t s, ldms_mval_t list_mval)
 		item_count++;
 	}
 
-	return fprintf(fp, "]");
+	return fprintf(fp, "}");
 }
 
 size_t ldms_fprint_set_as_json(FILE *fp, ldms_set_t s)
 {
 	int i;
 	struct ldms_timestamp ts;
-	enum ldms_value_type type;
 	int cnt;
+	enum ldms_value_type type;
 	const char *units;
 
 	cnt = fprintf(fp, "{ \"schema_name\" : \"%s\",\n",
@@ -460,9 +462,10 @@ size_t ldms_fprint_set_as_json(FILE *fp, ldms_set_t s)
 	cnt = fprintf(fp, "  \"info\" : \"%s\",\n", "");
 	if (cnt <= 0)
 		return cnt;
-	cnt = fprintf(fp, "  \"metrics\" : [\n");
+	cnt = fprintf(fp, "  \"metrics\" : {\n");
 	if (cnt <= 0)
 		return cnt;
+
 	for (i = 0; i < ldms_set_card_get(s); i++) {
 		type = ldms_metric_type_get(s, i);
 		if (type == LDMS_V_RECORD_TYPE)
@@ -476,15 +479,17 @@ size_t ldms_fprint_set_as_json(FILE *fp, ldms_set_t s)
 		if (type == LDMS_V_LIST) {
 			type = ldms_metric_type_get(s, i);
 			cnt = fprintf(fp,
-					"{ \"name\" : \"%s\", \"type\" : \"%s\", "
-					"\"units\" : \"%s\", \"value\" : ",
-					ldms_metric_name_get(s, i),
-					ldms_metric_type_to_str(type),
-					(units = ldms_metric_unit_get(s, i)) == NULL
-						 ? "" : units);
+				      "\"%s\" : "
+				      "{ \"name\" : \"%s\", \"type\" : \"%s\", "
+				      "\"units\" : \"%s\", \"value\" : ",
+				      ldms_metric_name_get(s, i),
+				      ldms_metric_name_get(s, i),
+				      ldms_metric_type_to_str(type),
+				      (units = ldms_metric_unit_get(s, i)) == NULL
+				      ? "" : units);
 			if (cnt <= 0)
 				return cnt;
-			cnt = fprint_list_json(fp, s, mv);
+			cnt = fprint_list_json(fp, s, i, mv);
 			if (cnt <= 0)
 				return cnt;
 			cnt = fprintf(fp, " }");
@@ -494,11 +499,14 @@ size_t ldms_fprint_set_as_json(FILE *fp, ldms_set_t s)
 			uint32_t count = ldms_metric_array_get_len(s, i);
 			type = ldms_metric_type_get(s, i);
 			cnt = fprintf(fp,
-				"{\"name\" : \"%s\", \"type\" : \"%s\", \"units\" : \"%s\", \"value\" : ",
-				ldms_metric_name_get(s, i),
-				ldms_metric_type_to_str(type),
-				(units = ldms_metric_unit_get(s, i)) == NULL
-					 ? "" : units);
+				      "\"%s\" : "
+				      "{\"name\" : \"%s\", \"type\" : \"%s\", "
+				      "\"units\" : \"%s\", \"value\" : ",
+				      ldms_metric_name_get(s, i),
+				      ldms_metric_name_get(s, i),
+				      ldms_metric_type_to_str(type),
+				      (units = ldms_metric_unit_get(s, i)) == NULL
+				      ? "" : units);
 			cnt = prim_value_as_json(fp, type, mv, count);
 			if (cnt <= 0)
 				return cnt;
@@ -507,7 +515,7 @@ size_t ldms_fprint_set_as_json(FILE *fp, ldms_set_t s)
 				return cnt;
 		}
 	}
-	cnt = fprintf(fp, "]}");	/* end metrics list */
+	cnt = fprintf(fp, "}}");	/* end metrics list */
 	return cnt;
 }
 
