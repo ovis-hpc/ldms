@@ -133,7 +133,6 @@ endif
 
 if ENABLE_LUSTRE
 SUBDIRS += lustre_newer
-SUBDIRS += lustre_mdc
 SUBDIRS += lustre
 endif
 

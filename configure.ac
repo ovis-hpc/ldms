@@ -1168,7 +1168,6 @@ ldms/src/sampler/job_info/Makefile
 ldms/src/sampler/job_info_slurm/Makefile
 ldms/src/sampler/llnl/Makefile
 ldms/src/sampler/lustre_newer/Makefile
-ldms/src/sampler/lustre_mdc/Makefile
 ldms/src/sampler/lnet_stats/Makefile
 ldms/src/sampler/shm/Makefile
 ldms/src/sampler/shm/shm_util/Makefile
