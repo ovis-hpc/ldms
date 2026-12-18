@@ -7236,7 +7236,6 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 	for (store = ldmsd_store_first(); store;
 			store = ldmsd_store_next(store)) {
 		fprintf(fp, "load name=%s plugin=%s\n", store->cfg.name, store->plugin->name);
-		fprintf(fp, "load name=%s plugin=%s\n", store->cfg.name, store->plugin->name);
 		if (store->cfg.avl_str || store->cfg.kvl_str)
 			fprintf(fp, "config name=%s %s %s\n",
 				store->cfg.name,
@@ -7249,18 +7248,19 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 	for (samp = ldmsd_sampler_first(); samp;
 			samp = ldmsd_sampler_next(samp)) {
 		fprintf(fp, "load name=%s plugin=%s\n", samp->cfg.name, samp->plugin->name);
-		fprintf(fp, "load name=%s plugin=%s\n", samp->cfg.name, samp->plugin->name);
 		if (samp->cfg.avl_str || samp->cfg.kvl_str)
 			fprintf(fp, "config name=%s %s %s\n",
 				samp->cfg.name,
 				samp->cfg.avl_str ? samp->cfg.avl_str : "",
 				samp->cfg.kvl_str ? samp->cfg.kvl_str : "");
-		if (samp->thread_id >= 0) {
-			/* Plugin is running. */
-			fprintf(fp, "start name=%s interval=%ld offset=%ld\n",
+		if (samp->state == LDMSD_SAMP_STATE_RUNNING) {
+			/* Running. Not thread_id >= 0: a sampler on its own
+			 * thread (exclusive_thread=1) runs with thread_id -1. */
+			fprintf(fp, "start name=%s interval=%ld offset=%ld%s\n",
 				samp->cfg.name,
 				samp->sample_interval_us,
-				samp->sample_offset_us);
+				samp->sample_offset_us,
+				samp->use_xthread ? " exclusive_thread=1" : "");
 		}
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_SAMPLER);
