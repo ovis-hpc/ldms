@@ -7,7 +7,6 @@ start name=dstat interval=1000000 offset=0
 # blobs must be allowed by writer plugin and prdcr_subscribe by daemon
 load name=blob_msg_writer plugin=blob_msg_writer
 config name=blob_msg_writer path=${STOREDIR} container=blobs message_tag=slurm message_tag=bad.linux_proc_sampler_env message_tag=bad.linux_proc_sampler_argv types=1 message_tag=bad.linux_proc_sampler_files
-start name=blob_msg_writer interval=10000000000
 
 prdcr_add name=localhost2 host=${HOST} type=active xprt=${XPRT} port=${port2} reconnect=2000000
 prdcr_subscribe regex=.* message_tag=slurm

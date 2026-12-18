@@ -109,7 +109,7 @@ List the loaded plugin instances
 
    - This command has no attributes. -
 
-   It lists all loaded sampler and store plugin instances with the
+   It lists all loaded sampler, store and generic plugin instances with the
    following information:
 
    **Config Name**
@@ -123,7 +123,7 @@ List the loaded plugin instances
 
    **Type**
       |
-      | **sampler** or **store**, followed by **[M]** if the plugin
+      | **sampler**, **store** or **generic**, followed by **[M]** if the plugin
         supports multiple instances, or **[S]** if it does not
 
    **libpath**
@@ -225,6 +225,9 @@ Start a sampler plugin
         sampler. If exclusive_thread is 1, the sampler has an exclusive
         thread to work on. The default is 0 (i.e. share sampling
         threads).
+
+   Generic plugins are not scheduled, so **start** fails for a
+   generic plugin instance.
 
 Stop a sampler plugin
 ---------------------
@@ -765,7 +768,8 @@ Create a Storage Policy and open/create the storage instance.
 
    **plugin** *plugin*
       |
-      | The name of the storage backend.
+      | The name of the storage backend. This must be a store plugin
+        instance; a generic plugin instance cannot be used.
 
    **[container** *container*\ **]**
       |

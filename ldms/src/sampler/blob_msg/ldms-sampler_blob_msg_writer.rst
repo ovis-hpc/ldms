@@ -152,12 +152,13 @@ Cannot support message_tag=.\* for now.
 
 The config operation may called at any time or repeated, though the use
 of rollover policies is recommended instead. Repeated configuration of
-rollover is silently ignored. The start and stop operations will start
-and stop storage of all tags.
+rollover is silently ignored. Storage of all tags begins when the plugin
+is configured and ends when it is terminated.
 
-The plugin appears in C code as a sampler plugin, since the storage
-policy and store plugin interfaces are set-oriented and no sets are
-involved here.
+The plugin is a generic plugin, since the storage policy and store plugin
+interfaces are set-oriented and no sets are involved here. It does not
+need to be started; a start or stop command for it is ignored with a
+deprecation warning.
 
 EXAMPLES
 ========
@@ -168,7 +169,6 @@ Within ldmsd_controller or a configuration file:
 
    load name=blob_msg_writer
    config name=blob_msg_writer path=/writer/tags container=${CLUSTER} message_tag=foo message_tag=slurm message_tag=kokkos
-   start name=name=blob_msg_writer
 
 Examining offsets in a shell:
 

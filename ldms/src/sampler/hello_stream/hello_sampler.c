@@ -87,11 +87,6 @@ static const char *usage(ldmsd_plug_handle_t handle)
 		"                   Defaults to 'hello'\n";
 }
 
-static int sample(ldmsd_plug_handle_t handle)
-{
-	return 0;
-}
-
 static int hello_recv_cb(ldmsd_stream_client_t c, void *ctxt,
 			 ldmsd_stream_type_t stream_type,
 			 const char *msg, size_t msg_len,
@@ -143,13 +138,10 @@ static void destructor(ldmsd_plug_handle_t handle)
 {
 }
 
-struct ldmsd_sampler ldmsd_plugin_interface = {
-	.base = {
-		.type = LDMSD_PLUGIN_SAMPLER,
-		.config = config,
-		.usage = usage,
-		.constructor = constructor,
-		.destructor = destructor,
-	},
-	.sample = sample
+struct ldmsd_plugin ldmsd_plugin_interface = {
+	.type = LDMSD_PLUGIN_GENERIC,
+	.config = config,
+	.usage = usage,
+	.constructor = constructor,
+	.destructor = destructor,
 };

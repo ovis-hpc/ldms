@@ -190,22 +190,45 @@ struct ldmsd_plugin_generic * load_plugin(const char *plugin_name, bool renaming
 		/* Verify that this plugin hasn't already been loaded
 		 * with another configuration name */
 		ldmsd_cfgobj_sampler_t sampler;
-		for (sampler = ldmsd_sampler_first(); sampler; sampler = ldmsd_sampler_next(sampler)) {
-			if (0 == strcmp(sampler->plugin->name, plugin_name)) {
-				ovis_log(config_log, OVIS_LERROR,
-					 "The single instance plugin '%s' has already been loaded.\n",
-					 plugin_name);
-				goto err_2;
-			}
-		}
 		ldmsd_cfgobj_store_t store;
-		for (store = ldmsd_store_first(); store; store = ldmsd_store_next(store)) {
-			if (0 == strcmp(store->plugin->name, plugin_name)) {
-				ovis_log(config_log, OVIS_LERROR,
-					 "The single instance plugin '%s' has already been loaded.\n",
-					 plugin_name);
-				goto err_2;
+		ldmsd_cfgobj_generic_t gen;
+		switch (plugin->api->type) {
+		case LDMSD_PLUGIN_SAMPLER:
+			for (sampler = ldmsd_sampler_first(); sampler; sampler = ldmsd_sampler_next(sampler)) {
+				if (0 == strcmp(sampler->plugin->name, plugin_name)) {
+					ovis_log(config_log, OVIS_LERROR,
+						 "The single instance plugin '%s' has already been loaded.\n",
+						 plugin_name);
+					ldmsd_sampler_put(sampler, "iter");
+					goto err_2;
+				}
 			}
+			break;
+		case LDMSD_PLUGIN_STORE:
+			for (store = ldmsd_store_first(); store; store = ldmsd_store_next(store)) {
+				if (0 == strcmp(store->plugin->name, plugin_name)) {
+					ovis_log(config_log, OVIS_LERROR,
+						 "The single instance plugin '%s' has already been loaded.\n",
+						 plugin_name);
+					ldmsd_store_put(store, "iter");
+					goto err_2;
+				}
+			}
+			break;
+		case LDMSD_PLUGIN_GENERIC:
+			for (gen = ldmsd_generic_first(); gen; gen = ldmsd_generic_next(gen)) {
+				if (0 == strcmp(gen->plugin->name, plugin_name)) {
+					ovis_log(config_log, OVIS_LERROR,
+						 "The single instance plugin '%s' has already been loaded.\n",
+						 plugin_name);
+					ldmsd_generic_put(gen, "iter");
+					goto err_2;
+				}
+			}
+			break;
+		default:
+			/* Invalid types are rejected by the caller */
+			break;
 		}
 	}
 
@@ -332,6 +355,46 @@ ldmsd_store_add(const char *cfg_name,
 	return NULL;
 }
 
+ldmsd_cfgobj_generic_t
+ldmsd_generic_add(const char *cfg_name,
+		  struct ldmsd_plugin_generic *plugin,
+		  ldmsd_cfgobj_del_fn_t __del,
+		  uid_t uid, gid_t gid, int perm)
+{
+	int rc;
+	ldmsd_cfgobj_generic_t gen;
+	char log_name[4096];
+
+	gen = (void*)ldmsd_cfgobj_new_with_auth(cfg_name, LDMSD_CFGOBJ_GENERIC,
+						sizeof(*gen),
+						__del, uid, gid, perm);
+	if (!gen) {
+		ovis_log(config_log, OVIS_LERROR,
+			"Error %d creating the generic plugin configuration object '%s'\n",
+			 errno, cfg_name);
+		return NULL;
+	}
+	snprintf(log_name, sizeof(log_name), "generic.%s.%s", plugin->name, cfg_name);
+	gen->log = ovis_log_register(log_name, "Generic plugin log file.");
+	if (!gen->log)
+		ovis_log(NULL, OVIS_LWARN,
+			 "Error %d creating the log for config '%s' of the '%s' plugin.\n",
+			 errno, cfg_name, plugin->name);
+	gen->plugin = plugin;
+	gen->api = plugin->api;
+	if (gen->api->constructor != NULL) {
+		rc = gen->api->constructor((ldmsd_plug_handle_t)gen);
+		if (rc)
+			goto err;
+	}
+	ldmsd_cfgobj_unlock(&gen->cfg);
+	return gen;
+ err:
+	/* TODO: cleanup configuration object */
+	errno = rc;
+	return NULL;
+}
+
 const char *prdcr_state_str(enum ldmsd_prdcr_state state)
 {
 	switch (state) {
@@ -418,6 +481,16 @@ void ldmsd_store___del(ldmsd_cfgobj_t obj)
 	ldmsd_cfgobj___del(obj);
 }
 
+void ldmsd_generic___del(ldmsd_cfgobj_t obj)
+{
+	ldmsd_cfgobj_generic_t gen = (void*)obj;
+	if (gen->plugin->api->destructor)
+		gen->plugin->api->destructor((ldmsd_plug_handle_t)obj);
+	unload_plugin(gen->plugin);
+	ovis_log_deregister(gen->log);
+	ldmsd_cfgobj___del(obj);
+}
+
 /*
  * Load a plugin
  */
@@ -427,6 +500,7 @@ int ldmsd_load_plugin(char *cfg_name, char *plugin_name,
 	struct ldmsd_plugin_generic *plugin;
 	ldmsd_cfgobj_sampler_t sampler;
 	ldmsd_cfgobj_store_t store;
+	ldmsd_cfgobj_generic_t gen;
 	bool renaming = false;
 
 	if (!plugin_name || !cfg_name)
@@ -465,6 +539,20 @@ int ldmsd_load_plugin(char *cfg_name, char *plugin_name,
 		}
 		ldmsd_store_get(store, "load");
 		break;
+	case LDMSD_PLUGIN_GENERIC:
+		gen = ldmsd_generic_add(cfg_name,
+				plugin,
+				ldmsd_generic___del,
+				geteuid(), getegid(), 0660);
+		if (!gen) {
+			snprintf(errstr, errlen,
+				 "Error %d adding generic plugin named '%s' "
+				 "with plugin '%s'\n", errno, cfg_name,
+				 plugin_name);
+			goto err;
+		}
+		ldmsd_generic_get(gen, "load");
+		break;
 	default:
 		errno = EINVAL;
 		snprintf(errstr, errlen,
@@ -492,6 +580,7 @@ int ldmsd_term_plugin(char *cfg_name)
 	int rc = EINVAL;
 	ldmsd_cfgobj_sampler_t sampler = NULL;
 	ldmsd_cfgobj_store_t store = NULL;
+	ldmsd_cfgobj_generic_t gen = NULL;
 
 	sampler = ldmsd_sampler_find_get(cfg_name);
 	if (sampler) {
@@ -548,6 +637,11 @@ int ldmsd_term_plugin(char *cfg_name)
 		ldmsd_sampler_put(sampler, "load");
 		ldmsd_sampler_put(sampler, "init");
 		ldmsd_sampler_find_put(sampler);
+	} else if ((gen = ldmsd_generic_find_get(cfg_name))) {
+		ldmsd_cfgobj_rm(&gen->cfg);
+		ldmsd_generic_put(gen, "load");
+		ldmsd_generic_put(gen, "init");
+		ldmsd_generic_find_put(gen);
 	} else {
 		store = ldmsd_store_find_get(cfg_name);
 		if (!store) {

@@ -952,11 +952,6 @@ static const char *usage(ldmsd_plug_handle_t handle)
 		;
 }
 
-static int sample(ldmsd_plug_handle_t handle)
-{
-	return 0;
-}
-
 static int constructor(ldmsd_plug_handle_t handle)
 {
 	mylog = ldmsd_plug_log_get(handle);
@@ -983,16 +978,12 @@ static void destructor(ldmsd_plug_handle_t handle)
 	container = NULL;
 }
 
-struct ldmsd_sampler ldmsd_plugin_interface = {
-	.base = {
-			.type = LDMSD_PLUGIN_SAMPLER,
-			.config = config,
-			.usage = usage,
-			.constructor = constructor,
-			.destructor = destructor,
-
-	},
-	.sample = sample
+struct ldmsd_plugin ldmsd_plugin_interface = {
+	.type = LDMSD_PLUGIN_GENERIC,
+	.config = config,
+	.usage = usage,
+	.constructor = constructor,
+	.destructor = destructor,
 };
 
 static void __attribute__ ((constructor)) blog_msg_writer_init();

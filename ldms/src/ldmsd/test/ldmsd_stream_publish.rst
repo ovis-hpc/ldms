@@ -105,7 +105,6 @@ Within ldmsd_controller or a configuration file:
 
    load name=hello_sampler
    config name=hello_sampler producer=host1 instance=host1/hello_sampler stream=foo component_id=1
-   start name=hello_sampler interval=1000000 offset=0
 
 ::
 

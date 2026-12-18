@@ -96,6 +96,9 @@ static pthread_mutex_t listen_prdcr_tree_lock = PTHREAD_MUTEX_INITIALIZER;
 struct rbt smplrp_tree = RBT_INITIALIZER(cfgobj_cmp);
 static pthread_mutex_t smplrp_tree_lock = PTHREAD_MUTEX_INITIALIZER;
 
+struct rbt generic_tree = RBT_INITIALIZER(cfgobj_cmp);
+static pthread_mutex_t generic_tree_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static pthread_mutex_t *cfgobj_locks[] = {
 	[LDMSD_CFGOBJ_PRDCR] = &prdcr_tree_lock,
 	[LDMSD_CFGOBJ_UPDTR] = &updtr_tree_lock,
@@ -106,6 +109,7 @@ static pthread_mutex_t *cfgobj_locks[] = {
 	[LDMSD_CFGOBJ_AUTH]   = &auth_tree_lock,
 	[LDMSD_CFGOBJ_PRDCR_LISTEN] = &listen_prdcr_tree_lock,
 	[LDMSD_CFGOBJ_SMPLRP] = &smplrp_tree_lock,
+	[LDMSD_CFGOBJ_GENERIC] = &generic_tree_lock,
 };
 
 struct rbt *cfgobj_trees[] = {
@@ -118,6 +122,7 @@ struct rbt *cfgobj_trees[] = {
 	[LDMSD_CFGOBJ_AUTH]   = &auth_tree,
 	[LDMSD_CFGOBJ_PRDCR_LISTEN] = &listen_prdcr_tree,
 	[LDMSD_CFGOBJ_SMPLRP]   = &smplrp_tree,
+	[LDMSD_CFGOBJ_GENERIC]  = &generic_tree,
 };
 
 void ldmsd_cfgobj___del(ldmsd_cfgobj_t obj)
@@ -192,6 +197,7 @@ static const char *__cfgobj_type_str[] = {
         [LDMSD_CFGOBJ_SAMPLER] = "sampler",
         [LDMSD_CFGOBJ_STORE] = "store",
 	[LDMSD_CFGOBJ_SMPLRP] = "smplrp",
+	[LDMSD_CFGOBJ_GENERIC] = "generic",
 };
 
 const char *ldmsd_cfgobj_type_str(ldmsd_cfgobj_type_t t)
@@ -433,4 +439,37 @@ void ldmsd_store_lock(ldmsd_cfgobj_store_t store)
 void ldmsd_store_unlock(ldmsd_cfgobj_store_t store)
 {
 	ldmsd_cfgobj_unlock(&store->cfg);
+}
+
+/* NOTE: Caller must call ldmsd_generic_find_put() to drop reference in returned object. */
+ldmsd_cfgobj_generic_t ldmsd_generic_find_get(const char *cfg_name)
+{
+	struct ldmsd_cfgobj *obj = ldmsd_cfgobj_find_get(cfg_name, LDMSD_CFGOBJ_GENERIC);
+	if (obj)
+		return container_of(obj, struct ldmsd_cfgobj_generic, cfg);
+	return NULL;
+}
+
+/* Drop reference acquired by ldmsd_generic_find_get() */
+void ldmsd_generic_find_put(ldmsd_cfgobj_generic_t gen)
+{
+	ldmsd_cfgobj_find_put(&gen->cfg);
+}
+
+ldmsd_cfgobj_generic_t ldmsd_generic_first()
+{
+	ldmsd_cfgobj_t obj;
+	obj = ldmsd_cfgobj_first(LDMSD_CFGOBJ_GENERIC);
+	if (obj)
+		return container_of(obj, struct ldmsd_cfgobj_generic, cfg);
+	return NULL;
+}
+
+ldmsd_cfgobj_generic_t ldmsd_generic_next(ldmsd_cfgobj_generic_t gen)
+{
+	ldmsd_cfgobj_t obj;
+	obj = ldmsd_cfgobj_next(&gen->cfg);
+	if (obj)
+		return container_of(obj, struct ldmsd_cfgobj_generic, cfg);
+	return NULL;
 }

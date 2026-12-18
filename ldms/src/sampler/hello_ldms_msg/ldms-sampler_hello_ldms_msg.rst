@@ -27,6 +27,9 @@ configuration file. The ldms_msg_sampler plugin does not actually sample,
 but rather subscribes to an ldms_msg and writes the ldms_msg data to
 the ldmsd logfile.
 
+It is a generic plugin, so it does not need to be started. A **start**
+command for it is ignored with a deprecation warning.
+
 CONFIGURATION ATTRIBUTE SYNTAX
 ==============================
 
@@ -66,7 +69,6 @@ Within ldmsd_controller or a configuration file:
 
    load name=ldms_msg_sampler
    config name=ldms_msg_sampler producer=host1 instance=host1/ldms_msg_sampler match=foo component_id=1
-   start name=ldms_msg_sampler interval=1000000 offset=0
 
 ::
 
