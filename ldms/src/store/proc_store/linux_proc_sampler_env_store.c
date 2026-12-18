@@ -286,7 +286,7 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 	if (!root_path) {
 		ovis_log(mylog, OVIS_LERROR,
 		       "%s: Error allocating %zd bytes for the container path.\n",
-		       stream_store.name,
+		       plugin_config_name,
 		       strlen(value) + 1);
 		return ENOMEM;
 	}
@@ -390,7 +390,7 @@ static int stream_recv_cb(ldmsd_stream_client_t c, void *ctxt,
 	rc = get_json_value(entity, field="exe", JSON_STRING_VALUE, &v);
 	if (rc)
 		goto err;
-	exec = json_value_cstr(v)->str;
+	exec = json_value_cstr(v);
 
 	rc = get_json_value(entity, field=LISTNAME, JSON_LIST_VALUE, &list);
 	if (rc)
@@ -408,12 +408,12 @@ static int stream_recv_cb(ldmsd_stream_client_t c, void *ctxt,
 		rc = get_json_value(item, field="k", JSON_STRING_VALUE, &v);
 		if (rc)
 			goto err;
-		json_k = json_value_cstr(v)->str;
+		json_k = json_value_cstr(v);
 
 		rc = get_json_value(item, field="v", JSON_STRING_VALUE, &v);
 		if (rc)
 			goto err;
-		json_v = json_value_cstr(v)->str;
+		json_v = json_value_cstr(v);
 
 		sos_obj_t obj = sos_obj_new(app_schema);
 		if (!obj) {
