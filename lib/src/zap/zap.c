@@ -777,7 +777,7 @@ zap_err_t zap_event_deliver(zap_event_t ev)
 
 static inline uint64_t timespec2usec(struct timespec *ts)
 {
-	return ts->tv_sec*1000000 + ts->tv_nsec/1000;
+	return (uint64_t)ts->tv_sec*1000000 + ts->tv_nsec/1000;
 }
 
 static zap_io_thread_t __io_thread_create(zap_t z, struct zap_io_thread_pool_s *tp)

@@ -1130,7 +1130,7 @@ uint64_t __ts_msec(uint64_t delay_msec)
 	struct timespec ts;
 	uint64_t ts_msec;
 	clock_gettime(CLOCK_REALTIME, &ts);
-	ts_msec = ts.tv_sec*1000 + ts.tv_nsec/1000000 + delay_msec;
+	ts_msec = (uint64_t)ts.tv_sec*1000 + ts.tv_nsec/1000000 + delay_msec;
 	return ts_msec;
 }
 
@@ -3566,7 +3566,7 @@ static int z_ugni_handle_zq_events(struct z_ugni_io_thread *thr, int events)
 	THR_LOCK(thr);
 	while ((uev = (void*)rbt_min(&thr->zq))) {
 		clock_gettime(CLOCK_REALTIME, &ts);
-		ts_msec = ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+		ts_msec = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 		if (ts_msec < uev->ts_msec) {
 			timeout = uev->ts_msec - ts_msec;
 			break;
