@@ -398,177 +398,191 @@ static int smplrp_stop_handler(ldmsd_req_ctxt_t reqc);
 #define COMMAND_PERM_MASK (0777 | NOROOT)
 
 static struct request_handler_entry request_handler[] = {
-	[LDMSD_EXAMPLE_REQ] = { LDMSD_EXAMPLE_REQ, example_handler, XALL },
+	[LDMSD_EXAMPLE_REQ] = { LDMSD_EXAMPLE_REQ, example_handler, XNONE },
 	[LDMSD_CFG_CNTR_REQ] = { LDMSD_CFG_CNTR_REQ, ldmsd_cfg_cntr_handler, XUG },
-	[LDMSD_DUMP_CFG_REQ] = { LDMSD_DUMP_CFG_REQ, dump_cfg_handler, XUG },
+	[LDMSD_DUMP_CFG_REQ] = {
+		LDMSD_DUMP_CFG_REQ, dump_cfg_handler, XUSER | NOROOT
+	},
 
 	/* PRDCR */
 	[LDMSD_PRDCR_ADD_REQ] = {
-		LDMSD_PRDCR_ADD_REQ, prdcr_add_handler, XUG | MOD
+		LDMSD_PRDCR_ADD_REQ, prdcr_add_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_PRDCR_DEL_REQ] = {
-		LDMSD_PRDCR_DEL_REQ, prdcr_del_handler, XUG | MOD
+		LDMSD_PRDCR_DEL_REQ, prdcr_del_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_PRDCR_START_REQ] = {
-		LDMSD_PRDCR_START_REQ, prdcr_start_handler, XUG | MOD
+		LDMSD_PRDCR_START_REQ, prdcr_start_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_PRDCR_STOP_REQ] = {
-		LDMSD_PRDCR_STOP_REQ, prdcr_stop_handler, XUG | MOD
+		LDMSD_PRDCR_STOP_REQ, prdcr_stop_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_PRDCR_STATUS_REQ] = {
 		LDMSD_PRDCR_STATUS_REQ, prdcr_status_handler,
-		XALL | LDMSD_PERM_FAILOVER_ALLOWED
+		XUG | LDMSD_PERM_FAILOVER_ALLOWED
 	},
 	[LDMSD_PRDCR_SET_REQ] = {
 		LDMSD_PRDCR_SET_REQ, prdcr_set_status_handler,
 		XUG | LDMSD_PERM_FAILOVER_ALLOWED
 	},
 	[LDMSD_PRDCR_START_REGEX_REQ] = {
-		LDMSD_PRDCR_START_REGEX_REQ, prdcr_start_regex_handler, XUG | MOD
+		LDMSD_PRDCR_START_REGEX_REQ, prdcr_start_regex_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_PRDCR_STOP_REGEX_REQ] = {
-		LDMSD_PRDCR_STOP_REGEX_REQ, prdcr_stop_regex_handler, XUG | MOD
+		LDMSD_PRDCR_STOP_REGEX_REQ, prdcr_stop_regex_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_PRDCR_HINT_TREE_REQ] = {
 		LDMSD_PRDCR_HINT_TREE_REQ, prdcr_hint_tree_status_handler,
-		XALL | LDMSD_PERM_FAILOVER_ALLOWED
+		XUG | LDMSD_PERM_FAILOVER_ALLOWED
 	},
 	[LDMSD_PRDCR_SUBSCRIBE_REQ] = {
 		LDMSD_PRDCR_SUBSCRIBE_REQ, prdcr_subscribe_regex_handler,
-		XUG | LDMSD_PERM_FAILOVER_ALLOWED | MOD
+		XUSER | NOROOT | LDMSD_PERM_FAILOVER_ALLOWED | MOD
 	},
 	[LDMSD_PRDCR_UNSUBSCRIBE_REQ] = {
 		LDMSD_PRDCR_UNSUBSCRIBE_REQ, prdcr_unsubscribe_regex_handler,
-		XUG | LDMSD_PERM_FAILOVER_ALLOWED | MOD
+		XUSER | NOROOT | LDMSD_PERM_FAILOVER_ALLOWED | MOD
 	},
 	[LDMSD_PRDCR_STREAM_STATUS_REQ] = {
 		LDMSD_PRDCR_STREAM_STATUS_REQ, prdcr_stream_status_handler,
 		XUG | LDMSD_PERM_FAILOVER_ALLOWED
 	},
 	[LDMSD_BRIDGE_ADD_REQ] = {
-		LDMSD_BRIDGE_ADD_REQ, prdcr_add_handler, XUG | MOD
+		LDMSD_BRIDGE_ADD_REQ, prdcr_add_handler, XUSER | NOROOT | MOD
 	},
 
 	/* STRGP */
 	[LDMSD_STRGP_ADD_REQ] = {
-		LDMSD_STRGP_ADD_REQ, strgp_add_handler, XUG | MOD
+		LDMSD_STRGP_ADD_REQ, strgp_add_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_STRGP_DEL_REQ]  = {
-		LDMSD_STRGP_DEL_REQ, strgp_del_handler, XUG | MOD
+		LDMSD_STRGP_DEL_REQ, strgp_del_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_STRGP_PRDCR_ADD_REQ] = {
-		LDMSD_STRGP_PRDCR_ADD_REQ, strgp_prdcr_add_handler, XUG | MOD
+		LDMSD_STRGP_PRDCR_ADD_REQ, strgp_prdcr_add_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_STRGP_PRDCR_DEL_REQ] = {
-		LDMSD_STRGP_PRDCR_DEL_REQ, strgp_prdcr_del_handler, XUG | MOD
+		LDMSD_STRGP_PRDCR_DEL_REQ, strgp_prdcr_del_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_STRGP_METRIC_ADD_REQ] = {
-		LDMSD_STRGP_METRIC_ADD_REQ, strgp_metric_add_handler, XUG | MOD
+		LDMSD_STRGP_METRIC_ADD_REQ, strgp_metric_add_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_STRGP_METRIC_DEL_REQ] = {
-		LDMSD_STRGP_METRIC_DEL_REQ, strgp_metric_del_handler, XUG | MOD
+		LDMSD_STRGP_METRIC_DEL_REQ, strgp_metric_del_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_STRGP_START_REQ] = {
-		LDMSD_STRGP_START_REQ, strgp_start_handler, XUG | MOD
+		LDMSD_STRGP_START_REQ, strgp_start_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_STRGP_STOP_REQ] = {
-		LDMSD_STRGP_STOP_REQ, strgp_stop_handler, XUG | MOD
+		LDMSD_STRGP_STOP_REQ, strgp_stop_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_STRGP_STATUS_REQ] = {
 		LDMSD_STRGP_STATUS_REQ, strgp_status_handler,
-		XALL | LDMSD_PERM_FAILOVER_ALLOWED
+		XUG | LDMSD_PERM_FAILOVER_ALLOWED
 	},
 	[LDMSD_STORE_TIME_STATS_REQ] = {
 		LDMSD_STORE_TIME_STATS_REQ, store_time_stats_handler,
-		XALL
+		XUG
 	},
 	[LDMSD_STRGP_PI_STATS_REQ] = {
 		LDMSD_STRGP_PI_STATS_REQ, strgp_pi_stats_handler,
-		XALL
+		XUG
 	},
 
 	/* UPDTR */
 	[LDMSD_UPDTR_ADD_REQ] = {
-		LDMSD_UPDTR_ADD_REQ, updtr_add_handler, XUG | MOD
+		LDMSD_UPDTR_ADD_REQ, updtr_add_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_UPDTR_DEL_REQ] = {
-		LDMSD_UPDTR_DEL_REQ, updtr_del_handler, XUG | MOD
+		LDMSD_UPDTR_DEL_REQ, updtr_del_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_UPDTR_PRDCR_ADD_REQ] = {
-		LDMSD_UPDTR_PRDCR_ADD_REQ, updtr_prdcr_add_handler, XUG | MOD
+		LDMSD_UPDTR_PRDCR_ADD_REQ, updtr_prdcr_add_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_UPDTR_PRDCR_DEL_REQ] = {
-		LDMSD_UPDTR_PRDCR_DEL_REQ, updtr_prdcr_del_handler, XUG | MOD
+		LDMSD_UPDTR_PRDCR_DEL_REQ, updtr_prdcr_del_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_UPDTR_START_REQ] = {
-		LDMSD_UPDTR_START_REQ, updtr_start_handler, XUG | MOD
+		LDMSD_UPDTR_START_REQ, updtr_start_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_UPDTR_STOP_REQ] = {
-		LDMSD_UPDTR_STOP_REQ, updtr_stop_handler, XUG | MOD
+		LDMSD_UPDTR_STOP_REQ, updtr_stop_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_UPDTR_MATCH_ADD_REQ] = {
-		LDMSD_UPDTR_MATCH_ADD_REQ, updtr_match_add_handler, XUG | MOD
+		LDMSD_UPDTR_MATCH_ADD_REQ, updtr_match_add_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_UPDTR_MATCH_DEL_REQ] = {
-		LDMSD_UPDTR_MATCH_DEL_REQ, updtr_match_del_handler, XUG | MOD
+		LDMSD_UPDTR_MATCH_DEL_REQ, updtr_match_del_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_UPDTR_MATCH_LIST_REQ] = {
 		LDMSD_UPDTR_MATCH_LIST_REQ, updtr_match_list_handler, XUG
 	},
 	[LDMSD_UPDTR_STATUS_REQ] = {
 		LDMSD_UPDTR_STATUS_REQ, updtr_status_handler,
-		XALL | LDMSD_PERM_FAILOVER_ALLOWED
+		XUG | LDMSD_PERM_FAILOVER_ALLOWED
 	},
 	[LDMSD_UPDTR_TASK_REQ] = {
 		LDMSD_UPDTR_TASK_REQ, updtr_task_status_handler,
-		XALL | LDMSD_PERM_FAILOVER_ALLOWED
+		XUG | LDMSD_PERM_FAILOVER_ALLOWED
 	},
 	[LDMSD_UPDATE_TIME_STATS_REQ] = {
 		LDMSD_UPDATE_TIME_STATS_REQ, update_time_stats_handler,
-		XALL
+		XUG
 	},
 
 	/* PLUGN */
 	[LDMSD_PLUGN_START_REQ] = {
-		LDMSD_PLUGN_START_REQ, plugn_start_handler, XUG | MOD
+		LDMSD_PLUGN_START_REQ, plugn_start_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_PLUGN_STOP_REQ] = {
-		LDMSD_PLUGN_STOP_REQ, plugn_stop_handler, XUG | MOD
+		LDMSD_PLUGN_STOP_REQ, plugn_stop_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_PLUGN_STATUS_REQ] = {
 		LDMSD_PLUGN_STATUS_REQ, plugn_status_handler,
-		XALL | LDMSD_PERM_FAILOVER_ALLOWED
+		XUG | LDMSD_PERM_FAILOVER_ALLOWED
 	},
 	[LDMSD_PLUGN_LOAD_REQ] = {
-		LDMSD_PLUGN_LOAD_REQ, plugn_load_handler, XUG | MOD
+		LDMSD_PLUGN_LOAD_REQ, plugn_load_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_PLUGN_TERM_REQ] = {
-		LDMSD_PLUGN_TERM_REQ, plugn_term_handler, XUG | MOD
+		LDMSD_PLUGN_TERM_REQ, plugn_term_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_PLUGN_CONFIG_REQ] = {
-		LDMSD_PLUGN_CONFIG_REQ, plugn_config_handler, XUG | MOD
+		LDMSD_PLUGN_CONFIG_REQ, plugn_config_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_PLUGN_USAGE_REQ] = {
-		LDMSD_PLUGN_USAGE_REQ, plugn_usage_handler, XALL
+		LDMSD_PLUGN_USAGE_REQ, plugn_usage_handler, XUG
 	},
 	[LDMSD_PLUGN_SETS_REQ] = {
-		LDMSD_PLUGN_SETS_REQ, plugn_sets_handler, XALL
+		LDMSD_PLUGN_SETS_REQ, plugn_sets_handler, XUG
 	},
 
 	/* SET */
 	[LDMSD_SET_UDATA_REQ] = {
-		LDMSD_SET_UDATA_REQ, set_udata_handler, XUG | MOD
+		LDMSD_SET_UDATA_REQ, set_udata_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_SET_UDATA_REGEX_REQ] = {
-		LDMSD_SET_UDATA_REGEX_REQ, set_udata_regex_handler, XUG | MOD
+		LDMSD_SET_UDATA_REGEX_REQ, set_udata_regex_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_SET_SEC_MOD_REQ] = {
-		LDMSD_SET_SEC_MOD_REQ, set_sec_mod_handler, XUG | MOD
+		LDMSD_SET_SEC_MOD_REQ, set_sec_mod_handler, XUSER | NOROOT | MOD
 	},
 
 	/* MISC */
 	[LDMSD_VERBOSE_REQ] = {
-		LDMSD_VERBOSE_REQ, verbosity_change_handler, XUG
+		LDMSD_VERBOSE_REQ, verbosity_change_handler, XUSER | NOROOT
 	},
 	[LDMSD_DAEMON_STATUS_REQ] = {
 		LDMSD_DAEMON_STATUS_REQ, daemon_status_handler,
@@ -581,19 +595,19 @@ static struct request_handler_entry request_handler[] = {
 		LDMSD_GET_ENV_REQ, get_env_handler, XNONE
 	},
 	[LDMSD_ENV_REQ] = {
-		LDMSD_ENV_REQ, env_handler, XUG | MOD
+		LDMSD_ENV_REQ, env_handler, XNONE | MOD
 	},
 	[LDMSD_INCLUDE_REQ] = {
-		LDMSD_INCLUDE_REQ, include_handler, XUG | MOD
+		LDMSD_INCLUDE_REQ, include_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_ONESHOT_REQ] = {
-		LDMSD_ONESHOT_REQ, oneshot_handler, XUG | MOD
+		LDMSD_ONESHOT_REQ, oneshot_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_LOGROTATE_REQ] = {
-		LDMSD_LOGROTATE_REQ, logrotate_handler, XUG | MOD
+		LDMSD_LOGROTATE_REQ, logrotate_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_EXIT_DAEMON_REQ] = {
-		LDMSD_EXIT_DAEMON_REQ, exit_daemon_handler, XUG | MOD
+		LDMSD_EXIT_DAEMON_REQ, exit_daemon_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_GREETING_REQ] = {
 		LDMSD_GREETING_REQ, greeting_handler, XUG
@@ -602,93 +616,107 @@ static struct request_handler_entry request_handler[] = {
 		LDMSD_LOG_STATUS_REQ, log_status_handler, XUG
 	},
 	[LDMSD_STATS_RESET_REQ] = {
-		LDMSD_STATS_RESET_REQ, stats_reset_handler, XUG
+		LDMSD_STATS_RESET_REQ, stats_reset_handler, XUSER | NOROOT
 	},
 
 	/* Reset requests of the stats|status requests */
 	[LDMSD_XPRT_STATS_RESET_REQ] = {
-		LDMSD_XPRT_STATS_RESET_REQ, xprt_stats_reset_handler, XUG
+		LDMSD_XPRT_STATS_RESET_REQ, xprt_stats_reset_handler,
+		XUSER | NOROOT
 	},
 	[LDMSD_THREAD_STATS_RESET_REQ] = {
-		LDMSD_THREAD_STATS_RESET_REQ, thread_stats_reset_handler, XUG
+		LDMSD_THREAD_STATS_RESET_REQ, thread_stats_reset_handler,
+		XUSER | NOROOT
 	},
 	[LDMSD_PROFILING_RESET_REQ] = {
-		LDMSD_PROFILING_RESET_REQ, profiling_reset_handler, XUG
+		LDMSD_PROFILING_RESET_REQ, profiling_reset_handler,
+		XUSER | NOROOT
 	},
 	[LDMSD_COMMAND_PERM_REQ] = {
 		LDMSD_COMMAND_PERM_REQ, command_perm_handler, XUG | MOD
 	},
 	[LDMSD_UPDATE_TIME_STATS_RESET_REQ] = {
-		LDMSD_UPDATE_TIME_STATS_RESET_REQ, update_time_stats_reset_handler, XUG
+		LDMSD_UPDATE_TIME_STATS_RESET_REQ, update_time_stats_reset_handler,
+		XUSER | NOROOT
 	},
 	[LDMSD_STORE_TIME_STATS_RESET_REQ] = {
-		LDMSD_STORE_TIME_STATS_RESET_REQ, store_time_stats_reset_handler, XUG
+		LDMSD_STORE_TIME_STATS_RESET_REQ, store_time_stats_reset_handler,
+		XUSER | NOROOT
 	},
 	[LDMSD_STREAM_CLIENT_DUMP_RESET_REQ] = {
-		LDMSD_STREAM_CLIENT_DUMP_RESET_REQ, stream_stats_reset_handler, XUG
+		LDMSD_STREAM_CLIENT_DUMP_RESET_REQ, stream_stats_reset_handler,
+		XUSER | NOROOT
 	},
 	[LDMSD_STREAM_STATUS_RESET_REQ] = {
-		LDMSD_STREAM_STATUS_RESET_REQ, stream_stats_reset_handler, XUG
+		LDMSD_STREAM_STATUS_RESET_REQ, stream_stats_reset_handler,
+		XUSER | NOROOT
 	},
 	[LDMSD_MSG_STATS_RESET_REQ] = {
-		LDMSD_MSG_STATS_RESET_REQ, msg_stats_reset_handler, XUG
+		LDMSD_MSG_STATS_RESET_REQ, msg_stats_reset_handler,
+		XUSER | NOROOT
 	},
 	[LDMSD_MSG_CLIENT_STATS_RESET_REQ] = {
-		LDMSD_MSG_CLIENT_STATS_RESET_REQ, msg_client_stats_reset_handler, XUG
+		LDMSD_MSG_CLIENT_STATS_RESET_REQ, msg_client_stats_reset_handler,
+		XUSER | NOROOT
 	},
 
 	/* Transport Stats Request */
 	[LDMSD_XPRT_STATS_REQ] = {
-		LDMSD_XPRT_STATS_REQ, xprt_stats_handler, XALL
+		LDMSD_XPRT_STATS_REQ, xprt_stats_handler, XUG
 	},
 	[LDMSD_THREAD_STATS_REQ] = {
-		LDMSD_THREAD_STATS_REQ, thread_stats_handler, XALL
+		LDMSD_THREAD_STATS_REQ, thread_stats_handler, XUG
 	},
 	[LDMSD_PRDCR_STATS_REQ] = {
-		LDMSD_PRDCR_STATS_REQ, prdcr_stats_handler, XALL
+		LDMSD_PRDCR_STATS_REQ, prdcr_stats_handler, XUG
 	},
 	[LDMSD_SET_STATS_REQ] = {
-		LDMSD_SET_STATS_REQ, set_stats_handler, XALL
+		LDMSD_SET_STATS_REQ, set_stats_handler, XUG
 	},
 
 	[LDMSD_SET_DEFAULT_AUTHZ_REQ] = {
-		LDMSD_SET_DEFAULT_AUTHZ_REQ, set_default_authz_handler, XUG | MOD
+		LDMSD_SET_DEFAULT_AUTHZ_REQ, set_default_authz_handler,
+		XNONE | MOD
 	},
 
 	[LDMSD_PROFILING_REQ] = {
 		LDMSD_PROFILING_REQ, profiling_handler, XUG
 	},
 	[LDMSD_PROFILING_DISABLE_REQ] = {
-		LDMSD_PROFILING_DISABLE_REQ, profiling_disable_handler, XUG | MOD
+		LDMSD_PROFILING_DISABLE_REQ, profiling_disable_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_PROFILING_ENABLE_REQ] = {
-		LDMSD_PROFILING_ENABLE_REQ, profiling_enable_handler, XUG | MOD
+		LDMSD_PROFILING_ENABLE_REQ, profiling_enable_handler,
+		XUSER | NOROOT | MOD
 	},
 
 	/* FAILOVER user commands */
 	[LDMSD_FAILOVER_CONFIG_REQ] = {
-		LDMSD_FAILOVER_CONFIG_REQ, failover_config_handler, XUG | MOD,
+		LDMSD_FAILOVER_CONFIG_REQ, failover_config_handler,
+		XUSER | NOROOT | MOD,
 	},
 	[LDMSD_FAILOVER_PEERCFG_STOP_REQ]  = {
 		LDMSD_FAILOVER_PEERCFG_STOP_REQ,
 		failover_peercfg_stop_handler,
-		XUG | LDMSD_PERM_FAILOVER_ALLOWED | MOD,
+		XUSER | NOROOT | LDMSD_PERM_FAILOVER_ALLOWED | MOD,
 	},
 	[LDMSD_FAILOVER_PEERCFG_START_REQ]  = {
 		LDMSD_FAILOVER_PEERCFG_START_REQ,
 		failover_peercfg_start_handler,
-		XUG | LDMSD_PERM_FAILOVER_ALLOWED | MOD,
+		XUSER | NOROOT | LDMSD_PERM_FAILOVER_ALLOWED | MOD,
 	},
 	[LDMSD_FAILOVER_STATUS_REQ]  = {
 		LDMSD_FAILOVER_STATUS_REQ, failover_status_handler,
 		XUG | LDMSD_PERM_FAILOVER_ALLOWED,
 	},
 	[LDMSD_FAILOVER_START_REQ] = {
-		LDMSD_FAILOVER_START_REQ, failover_start_handler, XUG | MOD,
+		LDMSD_FAILOVER_START_REQ, failover_start_handler,
+		XUSER | NOROOT | MOD,
 	},
 	[LDMSD_FAILOVER_STOP_REQ] = {
 		LDMSD_FAILOVER_STOP_REQ, failover_stop_handler,
-		XUG | LDMSD_PERM_FAILOVER_ALLOWED | MOD,
+		XUSER | NOROOT | LDMSD_PERM_FAILOVER_ALLOWED | MOD,
 	},
 
 	/* FAILOVER internal requests */
@@ -723,30 +751,36 @@ static struct request_handler_entry request_handler[] = {
 
 	/* SETGROUP */
 	[LDMSD_SETGROUP_ADD_REQ] = {
-		LDMSD_SETGROUP_ADD_REQ, setgroup_add_handler, XUG | MOD,
+		LDMSD_SETGROUP_ADD_REQ, setgroup_add_handler,
+		XUSER | NOROOT | MOD,
 	},
 	[LDMSD_SETGROUP_MOD_REQ] = {
-		LDMSD_SETGROUP_MOD_REQ, setgroup_mod_handler, XUG | MOD,
+		LDMSD_SETGROUP_MOD_REQ, setgroup_mod_handler,
+		XUSER | NOROOT | MOD,
 	},
 	[LDMSD_SETGROUP_DEL_REQ] = {
-		LDMSD_SETGROUP_DEL_REQ, setgroup_del_handler, XUG | MOD,
+		LDMSD_SETGROUP_DEL_REQ, setgroup_del_handler,
+		XUSER | NOROOT | MOD,
 	},
 	[LDMSD_SETGROUP_INS_REQ] = {
-		LDMSD_SETGROUP_INS_REQ, setgroup_ins_handler, XUG | MOD,
+		LDMSD_SETGROUP_INS_REQ, setgroup_ins_handler,
+		XUSER | NOROOT | MOD,
 	},
 	[LDMSD_SETGROUP_RM_REQ] = {
-		LDMSD_SETGROUP_RM_REQ, setgroup_rm_handler, XUG | MOD,
+		LDMSD_SETGROUP_RM_REQ, setgroup_rm_handler,
+		XUSER | NOROOT | MOD,
 	},
 
 	/* STREAM */
 	[LDMSD_STREAM_PUBLISH_REQ] = {
-		LDMSD_STREAM_PUBLISH_REQ, stream_publish_handler, XALL
+		LDMSD_STREAM_PUBLISH_REQ, stream_publish_handler, XUG
 	},
 	[LDMSD_STREAM_SUBSCRIBE_REQ] = {
 		LDMSD_STREAM_SUBSCRIBE_REQ, stream_subscribe_handler, XUG | MOD
 	},
 	[LDMSD_STREAM_UNSUBSCRIBE_REQ] = {
-		LDMSD_STREAM_UNSUBSCRIBE_REQ, stream_unsubscribe_handler, XUG | MOD
+		LDMSD_STREAM_UNSUBSCRIBE_REQ, stream_unsubscribe_handler,
+		XUG | MOD
 	},
 	[LDMSD_STREAM_CLIENT_DUMP_REQ] = {
 		LDMSD_STREAM_CLIENT_DUMP_REQ, stream_client_dump_handler, XUG
@@ -755,108 +789,119 @@ static struct request_handler_entry request_handler[] = {
 		LDMSD_STREAM_NEW_REQ, stream_new_handler, XUG | MOD
 	},
 	[LDMSD_STREAM_STATUS_REQ] = {
-		LDMSD_STREAM_STATUS_REQ, stream_status_handler, XALL
+		LDMSD_STREAM_STATUS_REQ, stream_status_handler, XUG
 	},
 	[LDMSD_STREAM_DISABLE_REQ] = {
-		LDMSD_STREAM_DISABLE_REQ, stream_disable_handler, XUG | MOD
+		LDMSD_STREAM_DISABLE_REQ, stream_disable_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_STREAM_ENABLE_REQ] = {
-		LDMSD_STREAM_ENABLE_REQ, stream_enable_handler, XUG | MOD
+		LDMSD_STREAM_ENABLE_REQ, stream_enable_handler,
+		XUSER | NOROOT | MOD
 	},
 
 	/* MSG */
 	[LDMSD_MSG_STATS_REQ] = {
-		LDMSD_MSG_STATS_REQ, msg_stats_handler, XALL
+		LDMSD_MSG_STATS_REQ, msg_stats_handler, XUG
 	},
 	[LDMSD_MSG_CLIENT_STATS_REQ] = {
-		LDMSD_MSG_CLIENT_STATS_REQ, msg_client_stats_handler, XALL
+		LDMSD_MSG_CLIENT_STATS_REQ, msg_client_stats_handler, XUG
 	},
 	[LDMSD_MSG_DISABLE_REQ] = {
-		LDMSD_MSG_DISABLE_REQ, msg_disable_handler, XUG | MOD
+		LDMSD_MSG_DISABLE_REQ, msg_disable_handler, XUSER | NOROOT | MOD
 	},
 
 	[LDMSD_MSG_ENABLE_REQ] = {
-		LDMSD_MSG_ENABLE_REQ, msg_enable_handler, XUG | MOD
+		LDMSD_MSG_ENABLE_REQ, msg_enable_handler, XUSER | NOROOT | MOD
 	},
 
 	/* LISTEN */
 	[LDMSD_LISTEN_REQ] = {
-		LDMSD_LISTEN_REQ, listen_handler, XUG | MOD,
+		LDMSD_LISTEN_REQ, listen_handler, XNONE | MOD,
 	},
 
 	/* AUTH */
 	[LDMSD_AUTH_ADD_REQ] = {
-		LDMSD_AUTH_ADD_REQ, auth_add_handler, XUG | MOD
+		LDMSD_AUTH_ADD_REQ, auth_add_handler, XNONE | MOD
 	},
 	[LDMSD_AUTH_DEL_REQ] = {
-		LDMSD_AUTH_DEL_REQ, auth_del_handler, XUG
+		LDMSD_AUTH_DEL_REQ, auth_del_handler, XNONE | MOD
 	},
 
 	/* CMD-LINE options and configuration processed at start-up */
 	[LDMSD_CMDLINE_OPTIONS_SET_REQ] = {
-		LDMSD_CMDLINE_OPTIONS_SET_REQ, cmd_line_arg_set_handler, XUG
+		LDMSD_CMDLINE_OPTIONS_SET_REQ, cmd_line_arg_set_handler, XNONE
 	},
 	[LDMSD_DEFAULT_AUTH_REQ] = {
-		LDMSD_DEFAULT_AUTH_REQ, default_auth_handler, XUG
+		LDMSD_DEFAULT_AUTH_REQ, default_auth_handler, XNONE
 	},
 	[LDMSD_MEMORY_REQ] = {
-		LDMSD_MEMORY_REQ, set_memory_handler, XUG
+		LDMSD_MEMORY_REQ, set_memory_handler, XNONE
 	},
 	[LDMSD_LOG_FILE_REQ] = {
-		LDMSD_LOG_FILE_REQ, log_file_handler, XUG
+		LDMSD_LOG_FILE_REQ, log_file_handler, XNONE
 	},
 	[LDMSD_PUBLISH_KERNEL_REQ] = {
-		LDMSD_PUBLISH_KERNEL_REQ, publish_kernel_handler, XUG
+		LDMSD_PUBLISH_KERNEL_REQ, publish_kernel_handler, XNONE
 	},
 	[LDMSD_DAEMON_NAME_SET_REQ] = {
-		LDMSD_DAEMON_NAME_SET_REQ, daemon_name_set_handler, XUG
+		LDMSD_DAEMON_NAME_SET_REQ, daemon_name_set_handler, XNONE
 	},
 	[LDMSD_WORKER_THR_SET_REQ] = {
-		LDMSD_WORKER_THR_SET_REQ, worker_threads_set_handler, XUG
+		LDMSD_WORKER_THR_SET_REQ, worker_threads_set_handler, XNONE
 	},
 	[LDMSD_DEFAULT_QUOTA_REQ] = {
-		LDMSD_DEFAULT_QUOTA_REQ, default_quota_set_handler, XUG
+		LDMSD_DEFAULT_QUOTA_REQ, default_quota_set_handler, XNONE
 	},
 	[LDMSD_PID_FILE_REQ] = {
-		LDMSD_PID_FILE_REQ, pid_file_handler, XUG
+		LDMSD_PID_FILE_REQ, pid_file_handler, XNONE
 	},
 	[LDMSD_BANNER_MODE_REQ] = {
-		LDMSD_BANNER_MODE_REQ, banner_mode_handler, XUG
+		LDMSD_BANNER_MODE_REQ, banner_mode_handler, XNONE
 	},
 	[LDMSD_STORAGE_THR_SET_REQ] = {
-		LDMSD_STORAGE_THR_SET_REQ, storage_threads_set_handler, XUG
+		LDMSD_STORAGE_THR_SET_REQ, storage_threads_set_handler, XNONE
 	},
 	[LDMSD_STORAGE_MAX_Q_DEPTH_SET_REQ] = {
-		LDMSD_STORAGE_MAX_Q_DEPTH_SET_REQ, storage_max_q_depth_set_handler, XUG
+		LDMSD_STORAGE_MAX_Q_DEPTH_SET_REQ, storage_max_q_depth_set_handler,
+		XNONE
 	},
 
 	/* Sampler Discovery */
 	[LDMSD_ADVERTISER_ADD_REQ] = {
-		LDMSD_ADVERTISER_ADD_REQ, advertiser_add_handler, XUG
+		LDMSD_ADVERTISER_ADD_REQ, advertiser_add_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_ADVERTISER_START_REQ] = {
-		LDMSD_ADVERTISER_START_REQ, advertiser_start_handler, XUG
+		LDMSD_ADVERTISER_START_REQ, advertiser_start_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_ADVERTISER_STOP_REQ] = {
-		LDMSD_ADVERTISER_STOP_REQ, advertiser_stop_handler, XUG
+		LDMSD_ADVERTISER_STOP_REQ, advertiser_stop_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_ADVERTISER_DEL_REQ] = {
-		LDMSD_ADVERTISER_DEL_REQ, advertiser_del_handler, XUG
+		LDMSD_ADVERTISER_DEL_REQ, advertiser_del_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_PRDCR_LISTEN_ADD_REQ] = {
-		LDMSD_PRDCR_LISTEN_ADD_REQ, prdcr_listen_add_handler, XUG
+		LDMSD_PRDCR_LISTEN_ADD_REQ, prdcr_listen_add_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_PRDCR_LISTEN_DEL_REQ] = {
-		LDMSD_PRDCR_LISTEN_DEL_REQ, prdcr_listen_del_handler, XUG
+		LDMSD_PRDCR_LISTEN_DEL_REQ, prdcr_listen_del_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_PRDCR_LISTEN_START_REQ] = {
-		LDMSD_PRDCR_LISTEN_START_REQ, prdcr_listen_start_handler, XUG | MOD
+		LDMSD_PRDCR_LISTEN_START_REQ, prdcr_listen_start_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_PRDCR_LISTEN_STOP_REQ] = {
-		LDMSD_PRDCR_LISTEN_STOP_REQ, prdcr_listen_stop_handler, XUG | MOD
+		LDMSD_PRDCR_LISTEN_STOP_REQ, prdcr_listen_stop_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_PRDCR_LISTEN_STATUS_REQ] = {
-		LDMSD_PRDCR_LISTEN_STATUS_REQ, prdcr_listen_status_handler, XALL
+		LDMSD_PRDCR_LISTEN_STATUS_REQ, prdcr_listen_status_handler, XUG
 	},
 	[LDMSD_ADVERTISE_REQ] = {
 		LDMSD_ADVERTISE_REQ, advertise_handler, XUG
@@ -864,19 +909,23 @@ static struct request_handler_entry request_handler[] = {
 
 	/* Quota Group (qgroup) */
 	[LDMSD_QGROUP_CONFIG_REQ] = {
-		LDMSD_QGROUP_CONFIG_REQ, qgroup_config_handler, XUG
+		LDMSD_QGROUP_CONFIG_REQ, qgroup_config_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_QGROUP_MEMBER_ADD_REQ] = {
-		LDMSD_QGROUP_MEMBER_ADD_REQ, qgroup_member_add_handler, XUG
+		LDMSD_QGROUP_MEMBER_ADD_REQ, qgroup_member_add_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_QGROUP_MEMBER_DEL_REQ] = {
-		LDMSD_QGROUP_MEMBER_DEL_REQ, qgroup_member_del_handler, XUG
+		LDMSD_QGROUP_MEMBER_DEL_REQ, qgroup_member_del_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_QGROUP_START_REQ] = {
-		LDMSD_QGROUP_START_REQ, qgroup_start_handler, XUG
+		LDMSD_QGROUP_START_REQ, qgroup_start_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_QGROUP_STOP_REQ] = {
-		LDMSD_QGROUP_STOP_REQ, qgroup_stop_handler, XUG
+		LDMSD_QGROUP_STOP_REQ, qgroup_stop_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_QGROUP_INFO_REQ] = {
 		LDMSD_QGROUP_INFO_REQ, qgroup_info_handler, XUG
@@ -884,16 +933,17 @@ static struct request_handler_entry request_handler[] = {
 
 	/* smplrp - Sampler Policy */
 	[LDMSD_SMPLRP_ADD_REQ] = {
-		LDMSD_SMPLRP_ADD_REQ, smplrp_add_handler, XUG
+		LDMSD_SMPLRP_ADD_REQ, smplrp_add_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_SMPLRP_DEL_REQ] = {
-		LDMSD_SMPLRP_DEL_REQ, smplrp_del_handler, XUG
+		LDMSD_SMPLRP_DEL_REQ, smplrp_del_handler, XUSER | NOROOT | MOD
 	},
 	[LDMSD_SMPLRP_START_REQ] = {
-		LDMSD_SMPLRP_START_REQ, smplrp_start_handler, XUG
+		LDMSD_SMPLRP_START_REQ, smplrp_start_handler,
+		XUSER | NOROOT | MOD
 	},
 	[LDMSD_SMPLRP_STOP_REQ] = {
-		LDMSD_SMPLRP_STOP_REQ, smplrp_stop_handler, XUG
+		LDMSD_SMPLRP_STOP_REQ, smplrp_stop_handler, XUSER | NOROOT | MOD
 	},
 };
 

@@ -26,6 +26,7 @@ ldms_msg_chan.man \
 ldmsd_stream_ldms_msg_conversion_guide.man \
 ldmsd_sampler_plugin_developer_document.man \
 ldmsd_communicator.man \
+ldmsd_command_perm.man \
 ldmsd_config_files.man \
 ldmsd_event_based_storage.man \
 ldmsd_storage_plugin_developer_document.man \
@@ -55,6 +56,7 @@ EXTRA_DIST+=ldms_msg.rst
 EXTRA_DIST+=ldmsd_stream_ldms_msg_conversion_guide.rst
 EXTRA_DIST+=ldmsd_sampler_plugin_developer_document.rst
 EXTRA_DIST+=ldmsd_communicator.rst
+EXTRA_DIST+=ldmsd_command_perm.rst
 EXTRA_DIST+=ldmsd_config_files.rst
 EXTRA_DIST+=ldmsd_config_threading.rst
 EXTRA_DIST+=ldmsd_event_based_storage.rst
