@@ -16,11 +16,10 @@
 #include "ldmsd_plug_api.h"
 #include "config.h"
 #include "lustre_mdt.h"
-#include "lustre_mdt_general.h"
-#include "lustre_mdt_job_stats.h"
+#include "lustre_general.h"
+#include "lustre_job_stats.h"
 #include "lustre_shared.h"
-
-#define _GNU_SOURCE
+#include "lustre_target.h"
 
 #define MDT_PATH "/proc/fs/lustre/mdt"
 
@@ -30,210 +29,145 @@ static const char * const possible_osd_base_paths[] = {
 	NULL
 };
 
-struct mdt_data {
-	bool general_stats_enabled;
-	bool job_stats_enabled;
-        char *fs_name;
-        char *name;
-        char *path;
-        char *md_stats_path; /* md_stats */
-        char *job_stats_path;
-        char *osd_path;
-        ldms_set_t general_metric_set; /* a pointer */
-        struct rbn mdt_tree_node;
-        struct rbt job_stats; /* key is jobid */
+static const char * const mdt_md_stats_uint64_t_entries[] = {
+        "open",
+        "close",
+        "close.sum",
+        "mknod",
+        "mknod.sum",
+        "link",
+        "unlink",
+        "mkdir",
+        "rmdir",
+        "rename",
+        "getattr",
+        "setattr",
+        "getxattr",
+        "setxattr",
+        "statfs",
+        "sync",
+        "samedir_rename",
+        "crossdir_rename",
+        NULL
 };
 
-static int string_comparator(void *a, const void *b)
-{
-        return strcmp((char *)a, (char *)b);
-}
+static struct lustre_general_schema general_schema = {
+	.schema_name = "lustre_mdt",
+	.target_type = "mdt",
+	.u64_lists = { mdt_md_stats_uint64_t_entries, NULL },
+	.osd_stats = true,
+};
 
-static struct mdt_data *mdt_create(lm_context_t ctxt, const char *mdt_name, const char *basedir)
-{
-        struct mdt_data *mdt;
-        char path_tmp[PATH_MAX];
-        char *state;
+static const char * const job_stats_uint64_t_entries[] = {
+        "snapshot_time",
+        "open",
+        "close",
+        "mknod",
+        "link",
+        "unlink",
+        "mkdir",
+        "rmdir",
+        "rename",
+        "getattr",
+        "setattr",
+        "getxattr",
+        "setxattr",
+        "statfs",
+        "sync",
+        "samedir_rename",
+        "crossdir_rename",
+        "read_bytes_sum",
+        "write_bytes_sum",
+        "punch",
+        NULL
+};
 
-        ovis_log(ctxt->log, OVIS_LDEBUG, "mdt_create() %s from %s\n",
-               mdt_name, basedir);
-        mdt = calloc(1, sizeof(*mdt));
-        if (mdt == NULL)
-                goto out1;
-        mdt->name = strdup(mdt_name);
-        if (mdt->name == NULL)
-                goto out2;
-        snprintf(path_tmp, PATH_MAX, "%s/%s", basedir, mdt_name);
-        mdt->path = strdup(path_tmp);
-        if (mdt->path == NULL)
-                goto out3;
-        snprintf(path_tmp, PATH_MAX, "%s/md_stats", mdt->path);
-        mdt->md_stats_path = strdup(path_tmp);
-        if (mdt->md_stats_path == NULL)
-                goto out4;
-        snprintf(path_tmp, PATH_MAX, "%s/job_stats", mdt->path);
-        mdt->job_stats_path = strdup(path_tmp);
-        if (mdt->job_stats_path == NULL)
-                goto out5;
-        mdt->fs_name = strdup(mdt_name);
-        if (mdt->fs_name == NULL)
-                goto out6;
-        if (strtok_r(mdt->fs_name, "-", &state) == NULL) {
-                ovis_log(ctxt->log, OVIS_LWARNING, "unable to parse filesystem name from \"%s\"\n",
-                       mdt->fs_name);
-                goto out7;
-        }
+static struct lustre_job_stats_schema job_stats_schema = {
+	.schema_name = "lustre_mdt_job_stats",
+	.target_type = "mdt",
+	.u64_entries = job_stats_uint64_t_entries,
+};
+
+static struct lustre_target *mdt_create(const char *name, const char *basedir, void *arg)
+{
+	lm_context_t ctxt = arg;
+	struct lustre_target *mdt;
+	char path_tmp[PATH_MAX];
+
+	mdt = lustre_target_alloc(&ctxt->base, name, basedir, "md_stats");
+	if (mdt == NULL)
+		return NULL;
+	snprintf(path_tmp, PATH_MAX, "%s/job_stats", mdt->path);
+	mdt->job_stats_path = strdup(path_tmp);
+	if (mdt->job_stats_path == NULL)
+		goto err;
 	if (ctxt->general_stats_enabled) {
-		mdt->general_metric_set = mdt_general_create(ctxt, mdt->fs_name, mdt->name);
+		mdt->general_metric_set = lustre_general_create(&general_schema, &ctxt->base,
+								mdt->fs_name, mdt->name);
 		if (mdt->general_metric_set == NULL)
-			goto out7;
+			goto err;
 	}
-        mdt->osd_path = lustre_osd_dir_find(possible_osd_base_paths,
+	mdt->osd_path = lustre_osd_dir_find(possible_osd_base_paths,
 					    mdt->name,
-					    ctxt->log);
-        rbn_init(&mdt->mdt_tree_node, mdt->name);
-        rbt_init(&mdt->job_stats, string_comparator);
+					    ctxt->base.log);
 
-        return mdt;
-out7:
-        free(mdt->fs_name);
-out6:
-        free(mdt->job_stats_path);
-out5:
-        free(mdt->md_stats_path);
-out4:
-        free(mdt->path);
-out3:
-        free(mdt->name);
-out2:
-        free(mdt);
-out1:
-        return NULL;
+	return mdt;
+err:
+	lustre_target_free(mdt);
+	return NULL;
 }
 
-static void mdt_destroy(lm_context_t ctxt, struct mdt_data *mdt)
+static void mdt_destroy(struct lustre_target *mdt, void *arg)
 {
-        ovis_log(ctxt->log, OVIS_LDEBUG, "mdt_destroy() %s\n", mdt->name);
-	if (ctxt->general_stats_enabled) {
-		mdt_general_destroy(ctxt, mdt->general_metric_set);
-	}
-	if (ctxt->job_stats_enabled) {
-		mdt_job_stats_destroy(ctxt, &mdt->job_stats);
-	}
-        free(mdt->osd_path);
-        free(mdt->fs_name);
-        free(mdt->job_stats_path);
-        free(mdt->md_stats_path);
-        free(mdt->path);
-        free(mdt->name);
-        free(mdt);
-}
+	lm_context_t ctxt = arg;
 
-static void mdts_destroy(lm_context_t ctxt)
-{
-        struct rbn *rbn;
-        struct mdt_data *mdt;
-
-        while (!rbt_empty(&ctxt->mdt_tree)) {
-                rbn = rbt_min(&ctxt->mdt_tree);
-                mdt = container_of(rbn, struct mdt_data,
-                                   mdt_tree_node);
-                rbt_del(&ctxt->mdt_tree, rbn);
-                mdt_destroy(ctxt, mdt);
-        }
+	ovis_log(ctxt->base.log, OVIS_LDEBUG, "mdt_destroy() %s\n", mdt->name);
+	if (mdt->general_metric_set != NULL)
+		lustre_general_destroy(&ctxt->base, mdt->general_metric_set);
+	lustre_job_stats_destroy(&ctxt->base, &mdt->job_stats);
+	lustre_target_free(mdt);
 }
 
 /* List subdirectories in MDT_PATH to get list of
-   MDT names.  Create mdt_data structures for any MDTS that we
+   MDT names.  Create targets for any MDTs that we
    have not seen, and delete any that we no longer see. */
 static void mdts_refresh(lm_context_t ctxt)
 {
-        struct dirent *dirent;
-        DIR *dir;
-        struct rbt new_mdt_tree;
-
-        rbt_init(&new_mdt_tree, string_comparator);
-
-        /* Make sure we have mdt_data objects in the new_mdt_tree for
-           each currently existing directory.  We can find the objects
-           cached in the context mdt_tree (in which case we move them
-           from mdt_tree to new_mdt_tree), or they can be newly allocated
-           here. */
-
-        dir = opendir(MDT_PATH);
-        if (dir == NULL) {
-                ovis_log(ctxt->log, OVIS_LDEBUG, "unable to open obdfilter dir %s\n",
-                       MDT_PATH);
-                return;
-        }
-        while ((dirent = readdir(dir)) != NULL) {
-                struct rbn *rbn;
-                struct mdt_data *mdt;
-
-                if (dirent->d_type != DT_DIR ||
-                    strcmp(dirent->d_name, ".") == 0 ||
-                    strcmp(dirent->d_name, "..") == 0)
-                        continue;
-                rbn = rbt_find(&ctxt->mdt_tree, dirent->d_name);
-                if (rbn) {
-                        mdt = container_of(rbn, struct mdt_data,
-                                           mdt_tree_node);
-                        rbt_del(&ctxt->mdt_tree, &mdt->mdt_tree_node);
-                } else {
-                        mdt = mdt_create(ctxt, dirent->d_name, MDT_PATH);
-                }
-                if (mdt == NULL)
-                        continue;
-                rbt_ins(&new_mdt_tree, &mdt->mdt_tree_node);
-        }
-        closedir(dir);
-
-        /* destroy any mdts remaining in the context mdt_tree since we
-           did not see their associated directories this time around */
-        mdts_destroy(ctxt);
-
-        /* copy the new_mdt_tree into place over the global mdt_tree */
-        memcpy(&ctxt->mdt_tree, &new_mdt_tree, sizeof(struct rbt));
-
-        return;
+	lustre_targets_refresh(&ctxt->base, &ctxt->mdt_tree, MDT_PATH,
+			       mdt_create, mdt_destroy, ctxt);
 }
 
 static void mdts_sample(lm_context_t ctxt)
 {
-        struct rbn *rbn;
+	struct rbn *rbn;
 
-        /* walk tree of known MDTs */
-        RBT_FOREACH(rbn, &ctxt->mdt_tree) {
-                struct mdt_data *mdt;
-                mdt = container_of(rbn, struct mdt_data, mdt_tree_node);
+	/* walk tree of known MDTs */
+	RBT_FOREACH(rbn, &ctxt->mdt_tree) {
+		struct lustre_target *mdt = lustre_target_from_rbn(rbn);
+
 		if (ctxt->general_stats_enabled) {
-			mdt_general_sample(ctxt, mdt->name, mdt->md_stats_path, mdt->osd_path,
-					   mdt->general_metric_set);
+			lustre_general_sample(&general_schema, &ctxt->base,
+					      mdt->name, mdt->stats_path, mdt->osd_path,
+					      mdt->general_metric_set);
 		}
 		if (ctxt->job_stats_enabled) {
-			mdt_job_stats_sample(ctxt,
-					     mdt->fs_name, mdt->name,
-					     mdt->job_stats_path, &mdt->job_stats);
+			lustre_job_stats_sample(&job_stats_schema, &ctxt->base,
+						mdt->fs_name, mdt->name,
+						mdt->job_stats_path, &mdt->job_stats);
 		}
-        }
+	}
 }
 
 static int config(ldmsd_plug_handle_t handle,
                   struct attr_value_list *kwl, struct attr_value_list *avl)
 {
 	lm_context_t ctxt = ldmsd_plug_ctxt_get(handle);
+	int rc;
 
-        ovis_log(ctxt->log, OVIS_LDEBUG, "config() called\n");
-	char *ival = av_value(avl, "producer");
-	if (ival) {
-		if (strlen(ival) < sizeof(ctxt->producer_name)) {
-			strncpy(ctxt->producer_name, ival, sizeof(ctxt->producer_name));
-		} else {
-                        ovis_log(ctxt->log, OVIS_LERROR, "config: producer name too long.\n");
-                        return EINVAL;
-		}
-	}
-	comp_id_helper_config(avl, &ctxt->cid);
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "config() called\n");
+	rc = lustre_base_config(&ctxt->base, avl);
+	if (rc)
+		return rc;
 	if (av_idx_of(kwl, "general_stats_disable") != -1) {
 		ctxt->general_stats_enabled = false;
 	}
@@ -248,18 +182,18 @@ static int sample(ldmsd_plug_handle_t handle)
 {
 	lm_context_t ctxt = ldmsd_plug_ctxt_get(handle);
 
-        ovis_log(ctxt->log, OVIS_LDEBUG, "sample() called\n");
+        ovis_log(ctxt->base.log, OVIS_LDEBUG, "sample() called\n");
         if (ctxt->general_stats_enabled
-	    && mdt_general_schema_is_initialized() < 0) {
-                if (mdt_general_schema_init(ctxt) < 0) {
-                        ovis_log(ctxt->log, OVIS_LERROR, "general schema create failed\n");
+	    && general_schema.schema == NULL) {
+                if (lustre_general_schema_init(&general_schema, &ctxt->base) < 0) {
+                        ovis_log(ctxt->base.log, OVIS_LERROR, "general schema create failed\n");
                         return ENOMEM;
                 }
         }
         if (ctxt->job_stats_enabled
-	    && mdt_job_stats_schema_is_initialized() < 0) {
-                if (mdt_job_stats_schema_init(ctxt) < 0) {
-                        ovis_log(ctxt->log, OVIS_LERROR, "job stats schema create failed\n");
+	    && job_stats_schema.schema == NULL) {
+                if (lustre_job_stats_schema_init(&job_stats_schema, &ctxt->base) < 0) {
+                        ovis_log(ctxt->base.log, OVIS_LERROR, "job stats schema create failed\n");
                         return ENOMEM;
                 }
         }
@@ -273,7 +207,7 @@ static int sample(ldmsd_plug_handle_t handle)
 static const char *usage(ldmsd_plug_handle_t handle)
 {
 	ovis_log(ldmsd_plug_log_get(handle), OVIS_LDEBUG, "usage() called\n");
-	return  "config name=lutre_mdt\n";
+	return  "config name=lustre_mdt\n";
 }
 
 static int constructor(ldmsd_plug_handle_t handle)
@@ -288,11 +222,11 @@ static int constructor(ldmsd_plug_handle_t handle)
 	}
 	ctxt->general_stats_enabled = true;
 	ctxt->job_stats_enabled = true;
-	ctxt->log = ldmsd_plug_log_get(handle);
-	ctxt->plug_name = strdup(ldmsd_plug_name_get(handle));
-	ctxt->cfg_name = strdup(ldmsd_plug_cfg_name_get(handle));
-        gethostname(ctxt->producer_name, sizeof(ctxt->producer_name));
-        rbt_init(&ctxt->mdt_tree, string_comparator);
+	if (lustre_base_init(&ctxt->base, handle)) {
+		free(ctxt);
+		return ENOMEM;
+	}
+        rbt_init(&ctxt->mdt_tree, lustre_string_comparator);
 	ldmsd_plug_ctxt_set(handle, ctxt);
 
         return 0;
@@ -302,13 +236,12 @@ static void destructor(ldmsd_plug_handle_t handle)
 {
 	lm_context_t ctxt = ldmsd_plug_ctxt_get(handle);
 
-	ovis_log(ctxt->log, OVIS_LDEBUG, "destructor() called\n");
-	mdts_destroy(ctxt);
-	mdt_general_schema_fini(ctxt);
-	mdt_job_stats_schema_fini(ctxt);
+	ovis_log(ctxt->base.log, OVIS_LDEBUG, "destructor() called\n");
+	lustre_targets_destroy(&ctxt->mdt_tree, mdt_destroy, ctxt);
+	lustre_general_schema_fini(&general_schema, &ctxt->base);
+	lustre_job_stats_schema_fini(&job_stats_schema, &ctxt->base);
 
-	free(ctxt->cfg_name);
-	free(ctxt->plug_name);
+	lustre_base_fini(&ctxt->base);
 	free(ctxt);
 }
 
