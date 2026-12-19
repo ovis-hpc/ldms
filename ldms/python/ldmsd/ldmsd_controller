@@ -140,7 +140,7 @@ class LdmsdCmdParser(Cmd.Cmd):
 
     def __check_command_syntax(self, attr_value):
         rv = True
-        tokens = attr_value.split(" ")
+        tokens = attr_value.split()
         for tk in tokens:
             if tk.endswith("="):
                 rv = False
@@ -213,7 +213,7 @@ class LdmsdCmdParser(Cmd.Cmd):
         kwargs = {}
         if _args is not None:
             cfg_str = ''
-            attr_str_list = _args.split()
+            attr_str_list = shlex.split(_args)
             for attr_str in attr_str_list:
                 name = None
                 value = None
@@ -374,19 +374,29 @@ class LdmsdCmdParser(Cmd.Cmd):
 
     def do_script(self, arg):
         """
-        Execute the given executable file and submit the resulting configuration to LDMSD
-        Example:
-            script path=/path/to/executable
+        Execute the specified program and submit the output of the program
+        to the connected ldmsd. Each line of the output is presented as a
+        separate command.
+
+        Quote the path= argument to run the sub-command with parameters
 
         Parameters:
-        path  - the executable file path
+        path  - The path to the executable
+
+        Example:
+            script path=./my-script.sh
+            script path="./my-script.sh arg1 arg2 arg3"
+
         """
         arg = self.handle_args('script', arg)
         if arg:
             self.script_file(arg['path'])
 
     def script_file(self, cmdline):
-        """Run the program in cmdline, then the commands it prints."""
+        """
+        Run the program in cmdline, then pass each line in the output to ldmsd
+        as a separate command.
+        """
         try:
             exit_code, out, err = ldmsd_util.sh_exec(cmdline)
         except (OSError, ValueError) as e:
