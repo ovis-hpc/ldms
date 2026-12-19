@@ -286,7 +286,7 @@ static int config(ldmsd_plug_handle_t handle, struct attr_value_list *kwl, struc
 	if (!root_path) {
 		ovis_log(mylog, OVIS_LERROR,
 		       "%s: Error allocating %zd bytes for the container path.\n",
-		       stream_store.name,
+		       plugin_config_name,
 		       strlen(value) + 1);
 		return ENOMEM;
 	}
