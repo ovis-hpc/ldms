@@ -932,6 +932,7 @@ static int as_is_decompose(ldmsd_strgp_t strgp, ldms_set_t set,
 			}
 			mcol->col_mval = ldms_record_metric_get(mcol->rec, mcol->dcol->rec_mid);
 			mtype = ldms_record_metric_type_get(mcol->le, mcol->dcol->rec_mid, &mcol->col_mlen);
+			row_more_le = 1;	/* another record: another row */
 			continue;
 		}
 

@@ -934,7 +934,8 @@ int ldmsd_set_update_hint_get(ldms_set_t set, long *interval_us, long *offset_us
 static void resched_task(ldmsd_task_t task)
 {
 	struct timeval new_tv;
-	long adj_interval, epoch_us;
+	long adj_interval;
+	int64_t epoch_us;
 
 	if (task->flags & LDMSD_TASK_F_IMMEDIATE) {
 		adj_interval = random() % 1000000;
@@ -942,7 +943,7 @@ static void resched_task(ldmsd_task_t task)
 	} else if (task->flags & LDMSD_TASK_F_SYNCHRONOUS) {
 		gettimeofday(&new_tv, NULL);
 		/* The task is already counted when the task is started */
-		epoch_us = (1000000 * (long)new_tv.tv_sec) + (long)new_tv.tv_usec;
+		epoch_us = (int64_t)new_tv.tv_sec * 1000000 + new_tv.tv_usec;
 		adj_interval = task->sched_us -
 			(epoch_us % task->sched_us) + task->offset_us;
 		if (adj_interval <= 0)

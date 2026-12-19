@@ -351,7 +351,7 @@ static void set_next_periodic_time(ovis_event_t ev, const struct timeval *tv)
 {
 	uint64_t now, us;
 	int64_t diff;
-	now = us = tv->tv_sec * USEC + tv->tv_usec;
+	now = us = (uint64_t)tv->tv_sec * USEC + tv->tv_usec;
 	us = ROUND(us, ev->param.periodic.period_us);
 	us += ev->param.periodic.phase_us;
 	diff = (int64_t)us - (int64_t)now;

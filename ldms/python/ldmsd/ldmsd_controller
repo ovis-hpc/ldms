@@ -57,6 +57,7 @@ import argparse
 import sys
 import os
 import json
+from io import StringIO
 import re
 import shlex
 from datetime import datetime
@@ -139,7 +140,7 @@ class LdmsdCmdParser(Cmd.Cmd):
 
     def __check_command_syntax(self, attr_value):
         rv = True
-        tokens = attr_value.split(" ")
+        tokens = attr_value.split()
         for tk in tokens:
             if tk.endswith("="):
                 rv = False
@@ -212,7 +213,7 @@ class LdmsdCmdParser(Cmd.Cmd):
         kwargs = {}
         if _args is not None:
             cfg_str = ''
-            attr_str_list = _args.split()
+            attr_str_list = shlex.split(_args)
             for attr_str in attr_str_list:
                 name = None
                 value = None
@@ -332,6 +333,20 @@ class LdmsdCmdParser(Cmd.Cmd):
     def complete_dump_cfg(self, text, line, begidx, endidx):
         return self.__complete_attr_list('dump_cfg', text)
 
+    def _path_arg(self, verb, arg):
+        """
+        The file of a "source" or "script" command, given as "path=FILE" or as
+        FILE.  For "script", what follows the program is passed to it.
+        None, after an EINVAL response, if there is none.
+        """
+        arg = (arg or '').strip()
+        if arg.startswith('path='):
+            arg = arg[len('path='):].strip()
+        if not arg:
+            self.fmt_resp('EINVAL', f"Error: {verb} needs a file: {verb} path=FILE")
+            return None
+        return arg
+
     def do_source(self, arg):
         """
         Parse commands from the specified file as if they were entered
@@ -340,44 +355,59 @@ class LdmsdCmdParser(Cmd.Cmd):
         Parameters:
         path - path to file
         """
-        arg = self.handle_args('source', arg)
-        if arg:
-            self.source_file(arg['path'])
+        path = self._path_arg('source', arg)
+        if path is not None:
+            self.source_file(path)
 
     def source_file(self, path):
         """
-        Parse commands from the file at path as if they were entered
-        on the console.
+        Run the commands in the file path; one per line as if they were
+        entered at the console
         """
-        with open(path, 'r', encoding = 'utf-8') as script:
-            self.read_none_tty(script)
+        try:
+            fin = open(path, 'r', encoding = 'utf-8')
+        except OSError as e:
+            self.fmt_resp(e.errno, f"Error: cannot open '{path}': {e.strerror}")
+            return
+        with fin:
+            self.read_none_tty(fin)
 
     def do_script(self, arg):
         """
-        Execute the given executable file and submit the resulting configuration to LDMSD
-        Example:
-            script path=/path/to/executable
+        Execute the specified program and submit the output of the program
+        to the connected ldmsd. Each line of the output is presented as a
+        separate command.
+
+        Quote the path= argument to run the sub-command with parameters
 
         Parameters:
-        path  - the executable file path
+        path  - The path to the executable
+
+        Example:
+            script path=./my-script.sh
+            script path="./my-script.sh arg1 arg2 arg3"
+
         """
         arg = self.handle_args('script', arg)
         if arg:
             self.script_file(arg['path'])
 
-    def script_file(self, path):
+    def script_file(self, cmdline):
         """
-        Execute the executable file at path and submit the resulting
-        configuration to LDMSD.
+        Run the program in cmdline, then pass each line in the output to ldmsd
+        as a separate command.
         """
-        exit_code, out, err = ldmsd_util.sh_exec(shlex.quote(path))
+        try:
+            exit_code, out, err = ldmsd_util.sh_exec(cmdline)
+        except (OSError, ValueError) as e:
+            self.fmt_resp('ENOENT', f"Error: cannot run '{cmdline}': {e}")
+            return
+        out = out.decode('utf-8', 'replace')
+        err = err.decode('utf-8', 'replace').strip()
         if exit_code != 0:
-            err = err.decode('utf-8', errors='replace')
             self.fmt_resp(exit_code, f"Script exited with code {exit_code} and error: {err}")
             return
-        cfg = out.decode('utf-8').split("\n")
-        for cmd in cfg:
-            self.onecmd(cmd)
+        self.read_none_tty(StringIO(out))
 
     def do_usage(self, arg):
         """List the usage of the plugins loaded on the server.

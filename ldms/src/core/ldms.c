@@ -1975,7 +1975,11 @@ ldms_set_t ldms_set_create(const char *instance_name,
 		/* Build the descriptor */
 		__make_mdesc(vd, md, &value_off);
 		if (vd->vd_type == LDMS_V_RECORD_ARRAY) {
-			value_off += (md->count * md->data_sz);
+			/* md->data_sz is the whole record array: the header
+			 * and all md->count instances. __make_mdesc() has
+			 * only advanced past the header. */
+			value_off = __le32_to_cpu(vd->vd_data_offset) +
+				    md->data_sz;
 		}
 
 		/* Advance to next descriptor */
