@@ -768,12 +768,33 @@ int publish_kernel(const char *setfile)
 	return 0;
 }
 
+/*
+ * Stop the sampler after sample() fails. This is called from the thread that
+ * runs the sampler event with the sampler locked, and it has the same effect
+ * as ldmsd_sampler_stop().
+ */
 static void stop_sampler(ldmsd_cfgobj_sampler_t samp)
 {
 	ovis_scheduler_event_del(samp->os, &samp->oev);
-	release_ovis_scheduler(samp->thread_id);
+	if (samp->use_xthread) {
+		/*
+		 * Ask the scheduler loop to exit and drop the reference
+		 * `samp` holds. The ovis_scheduler_loop holds its own reference.
+		 * After this callback returns, the loop verifies and finds that
+		 * the scheduler state is in TERM. then it destroys the scheduler.
+		 *
+		 * Detach the thread because no one joins it.
+		 */
+		ovis_scheduler_term(samp->os);
+		ovis_scheduler_free(samp->os);
+		pthread_detach(samp->xthread);
+		bzero(&samp->xthread, sizeof(samp->xthread));
+	} else {
+		release_ovis_scheduler(samp->thread_id);
+	}
 	samp->os = NULL;
 	samp->thread_id = -1;
+	samp->state = LDMSD_SAMP_STATE_CONFIGURED;
 	ldmsd_cfgobj_put(&samp->cfg, "start");
 }
 
