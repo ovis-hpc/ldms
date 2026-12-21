@@ -185,8 +185,8 @@ int rdcinfo_update_schema(rdcinfo_inst_t inst, ldms_schema_t schema)
 /* requires input from monotonic so now >= then always. result in microsec */
 static uint64_t difftimespec_us( struct timespec *then, struct timespec *now)
 {
-	uint64_t tus = then->tv_sec*1000000 + then->tv_nsec/1000;
-	uint64_t nus = now->tv_sec*1000000 + now->tv_nsec/1000;
+	uint64_t tus = (uint64_t)then->tv_sec*1000000 + then->tv_nsec/1000;
+	uint64_t nus = (uint64_t)now->tv_sec*1000000 + now->tv_nsec/1000;
 	return nus - tus;
 }
 

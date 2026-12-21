@@ -1,0 +1,24 @@
+# opa_pma_portmap.example -- example port map for the LDMS opa_pma sampler
+#
+# Gives switch ports their front panel names.  Pass it with:
+#
+#   config name=opa_pma portmap=<this file> ...
+#
+# Each line has two comma-separated fields:
+#
+#   pma_port,front_panel_name
+#
+#   pma_port         - the port number the switch's PMA uses (the number
+#                      opa_pma_probe -p and opapmaquery -m take), 1-254
+#   front_panel_name - the name to store: used in the set name
+#                      (<instance>/<name>) and the port_name metric;
+#                      1-31 characters, no spaces or '/'
+#
+# Without ports=, the sampler queries exactly the ports listed here, in
+# this order.
+#
+# IMPORTANT: The entries below are PLACEHOLDERS.  Replace them with the
+# mapping for your switch.
+
+25,13A
+26,13B

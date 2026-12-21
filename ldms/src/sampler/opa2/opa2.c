@@ -206,12 +206,13 @@ static int create_hfi_port( umad_ca_t *cap, int port_number) {
 				cap->ca_name, port_number);
 		return EINVAL;
 	}
-	if (cap->ports[port_number]->link_layer != NULL &&
-	    strncmp(cap->ports[port_number]->link_layer, "InfiniBand", 10) != 0) {
-		ovis_log(mylog, OVIS_LDEBUG, "skipping ca %s port %d link_layer \"%s\" (link_layer is not \"InfiniBand\")\n",
-			cap->ports[port_number]->ca_name,
-			cap->ports[port_number]->portnum,
-			cap->ports[port_number]->link_layer);
+	if (0 != strncmp(cap->ports[port_number]->link_layer, "InfiniBand", 10)) {
+		ovis_log(mylog, OVIS_LDEBUG,
+			 "skipping ca %s port %d link_layer \"%s\""
+			 "(link_layer is not \"InfiniBand\")\n",
+			 cap->ports[port_number]->ca_name,
+			 cap->ports[port_number]->portnum,
+			 cap->ports[port_number]->link_layer);
 		return 0;
 	}
 	struct hfi_port_comb *newport = calloc(1, sizeof(struct hfi_port_comb));

@@ -516,6 +516,14 @@ AM_CONDITIONAL([HAVE_LIBIBMAD], [test "x$HAVE_LIBIBMAD" = xyes])
 AC_LIB_HAVE_LINKFLAGS([ibumad], [], [#include <infiniband/umad.h>])
 AM_CONDITIONAL([HAVE_LIBIBUMAD], [test "x$HAVE_LIBIBUMAD" = xyes])
 
+OPTION_DEFAULT_DISABLE([opa_pma], [ENABLE_OPA_PMA])
+AS_IF([test "x$enable_opa_pma" = xyes -a "x$HAVE_LIBIBUMAD" != xyes],
+      [AC_MSG_ERROR([opa_pma requires libibumad and <infiniband/umad.h>])])
+
+OPTION_DEFAULT_DISABLE([opa_pma_mock], [ENABLE_OPA_PMA_MOCK])
+AS_IF([test "x$enable_opa_pma_mock" = xyes],
+      [AC_MSG_NOTICE([opa_pma is using mock switch hardware for testing])])
+
 AC_LIB_HAVE_LINKFLAGS([osmcomp], [], [])
 AM_CONDITIONAL([HAVE_LIBOSMCOMP], [test "x$HAVE_LIBOSMCOMP" = xyes])
 
@@ -1194,6 +1202,8 @@ ldms/src/sampler/spank/Makefile
 ldms/src/sampler/papi/Makefile
 ldms/src/sampler/appinfo_lib/Makefile
 ldms/src/sampler/kgnilnd/Makefile
+ldms/src/sampler/opa_pma/Makefile
+ldms/src/sampler/opa_pma/test/Makefile
 ldms/src/sampler/tx2mon/Makefile
 ldms/src/sampler/msr_interlagos/Makefile
 ldms/src/sampler/meminfo/Makefile

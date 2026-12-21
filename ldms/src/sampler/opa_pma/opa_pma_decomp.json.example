@@ -1,0 +1,25 @@
+{
+  "type": "static",
+  "rows": [
+    {
+      "schema": "opa_pma_switch",
+      "cols": [
+        { "src": "timestamp",    "dst": "ts" },
+        { "src": "producer",     "dst": "switch" },
+        { "src": "ports", "rec_member": "port_name",          "dst": "port" },
+        { "src": "ports", "rec_member": "pma_read_ok",        "dst": "read_ok" },
+        { "src": "ports", "rec_member": "PortXmitData",       "dst": "PortXmitData" },
+        { "src": "ports", "rec_member": "PortRcvData",        "dst": "PortRcvData" },
+        { "src": "ports", "rec_member": "PortXmitPkts",       "dst": "PortXmitPkts" },
+        { "src": "ports", "rec_member": "PortRcvPkts",        "dst": "PortRcvPkts" },
+        { "src": "ports", "rec_member": "PortXmitWait",       "dst": "PortXmitWait" },
+        { "src": "ports", "rec_member": "LinkDowned",         "dst": "LinkDowned" },
+        { "src": "ports", "rec_member": "PortRcvErrors",      "dst": "PortRcvErrors" },
+        { "src": "ports", "rec_member": "LinkQualityIndicator", "dst": "LinkQualityIndicator" }
+      ],
+      "indices": [
+        { "name": "time_port", "cols": [ "ts", "port" ] }
+      ]
+    }
+  ]
+}

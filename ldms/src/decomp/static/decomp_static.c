@@ -2241,6 +2241,7 @@ static int decomp_static_decompose(ldmsd_strgp_t strgp, ldms_set_t set,
 			/* extract the record metric */
 			mcol->mval = ldms_record_metric_get(mcol->rec, rec_mid);
 			mcol->mtype = ldms_record_metric_type_get(mcol->le, rec_mid, &mcol->array_len);
+			row_more_le = 1;	/* another record: another row */
 			continue;
 
 		col_fill:
