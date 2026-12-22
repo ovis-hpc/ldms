@@ -169,7 +169,8 @@ typedef enum ldmsd_cfgobj_type {
 	LDMSD_CFGOBJ_SAMPLER,
 	LDMSD_CFGOBJ_STORE,
 	LDMSD_CFGOBJ_SMPLRP,
-	LDMSD_CFGOBJ_LAST = LDMSD_CFGOBJ_SMPLRP,
+	LDMSD_CFGOBJ_GENERIC,
+	LDMSD_CFGOBJ_LAST = LDMSD_CFGOBJ_GENERIC,
 } ldmsd_cfgobj_type_t;
 
 struct ldmsd_cfgobj;
@@ -1013,6 +1014,14 @@ typedef struct ldmsd_plugin {
 	enum ldmsd_plugin_type {
 		LDMSD_PLUGIN_SAMPLER = 1,
 		LDMSD_PLUGIN_STORE,
+		/*
+		 * A generic plugin implements only the base
+		 * struct ldmsd_plugin interface. It is neither
+		 * scheduled to sample nor used by storage policies.
+		 * Its ldmsd_plugin_interface symbol is a
+		 * struct ldmsd_plugin.
+		 */
+		LDMSD_PLUGIN_GENERIC,
 	} type;
 	uint64_t flags;
 	int (*config)(ldmsd_plug_handle_t handle,
@@ -1071,6 +1080,21 @@ struct ldmsd_cfgobj_store {
 
 	/* List of strgp that are using this store */
 	LIST_HEAD(, ldmsd_strgp) strgp_list;
+
+	/* Private context pointer, managed by plugin */
+	void *context;
+	/* ovis_log handle to use when logging plugin messages */
+	ovis_log_t log;
+};
+
+typedef struct ldmsd_cfgobj_generic *ldmsd_cfgobj_generic_t;
+struct ldmsd_cfgobj_generic {
+	struct ldmsd_cfgobj cfg;
+	struct ldmsd_plugin_generic *plugin;
+	struct ldmsd_plugin *api;
+
+	/* Set to 1 if the plugin has been configured */
+	int configured;
 
 	/* Private context pointer, managed by plugin */
 	void *context;
@@ -1206,6 +1230,11 @@ void ldmsd_set_deregister(const char *inst_name, const char *cfg_name);
  */
 
 ldmsd_cfgobj_store_t ldmsd_store_add(const char *name,
+				struct ldmsd_plugin_generic *plugin,
+				ldmsd_cfgobj_del_fn_t __del,
+				uid_t uid, gid_t gid, int perm);
+
+ldmsd_cfgobj_generic_t ldmsd_generic_add(const char *name,
 				struct ldmsd_plugin_generic *plugin,
 				ldmsd_cfgobj_del_fn_t __del,
 				uid_t uid, gid_t gid, int perm);
@@ -1376,6 +1405,15 @@ ldmsd_cfgobj_store_t ldmsd_store_first();
 ldmsd_cfgobj_store_t ldmsd_store_next(ldmsd_cfgobj_store_t store);
 void ldmsd_store_lock(ldmsd_cfgobj_store_t store);
 void ldmsd_store_unlock(ldmsd_cfgobj_store_t store);
+
+/* NOTE: Caller must call ldmsd_generic_find_put() to drop reference in returned object. */
+ldmsd_cfgobj_generic_t ldmsd_generic_find_get(const char *name);
+/* Drop the reference aquired by ldmsd_generic_find_get() */
+void ldmsd_generic_find_put(ldmsd_cfgobj_generic_t obj);
+#define ldmsd_generic_get(_s_, _r_) (ldmsd_cfgobj_generic_t)ldmsd_cfgobj_get(&(_s_)->cfg, _r_)
+#define ldmsd_generic_put(_s_, _r_) ldmsd_cfgobj_put(&(_s_)->cfg, _r_)
+ldmsd_cfgobj_generic_t ldmsd_generic_first();
+ldmsd_cfgobj_generic_t ldmsd_generic_next(ldmsd_cfgobj_generic_t gen);
 
 #define LDMSD_CFGOBJ_FOREACH(obj, type) \
 	for ((obj) = ldmsd_cfgobj_first(type); (obj);  \

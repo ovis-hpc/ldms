@@ -224,7 +224,6 @@ If an LDMS Streams daemon is already running on the system then please skip to `
 
   load name=hello_sampler
   config name=hello_sampler producer=${HOSTNAME} instance=${HOSTNAME}/hello_sampler stream=darshanConnector component_id=${COMPONENT_ID}
-  start name=hello_sampler interval=${SAMPLE_INTERVAL} offset=${SAMPLE_OFFSET}
 
   load name=stream_csv_store
   config name=stream_csv_store path=./streams/store container=csv stream=darshanConnector rolltype=3 rollover=500000
@@ -368,7 +367,6 @@ The section goes over step-by-step instructions on how to compile and execute th
   cat > darshan_stream_store.conf << EOF
   load name=hello_sampler
   config name=hello_sampler producer=${HOSTNAME} instance=${HOSTNAME}/hello_sampler stream=darshanConnector component_id=${COMPONENT_ID}
-  start name=hello_sampler interval=${SAMPLE_INTERVAL} offset=${SAMPLE_OFFSET}
 
   load name=stream_csv_store
   config name=stream_csv_store path=./streams/store container=csv stream=darshanConnector rolltype=3 rollover=500000

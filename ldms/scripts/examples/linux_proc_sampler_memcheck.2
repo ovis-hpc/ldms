@@ -2,7 +2,6 @@ msg_enable
 # blobs must be allowed by writer plugin and prdcr_subscribe by daemon
 load name=blob_msg_writer plugin=blob_msg_writer
 config name=blob_msg_writer path=${STOREDIR} container=blobs message_tag=slurm message_tag=linux_proc_sampler_env message_tag=linux_proc_sampler_argv types=1 message_tag=linux_proc_sampler_files
-start name=blob_msg_writer interval=10000000000
 
 load name=dstat
 config name=dstat producer=localhost${i} instance=localhost${i}/${dstat_schema} component_id=${i} mmalloc=1 io=1 fd=1 auto-schema=1 stat=1) perm=777

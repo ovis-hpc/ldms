@@ -5423,6 +5423,8 @@ static char *plugin_type_str(enum ldmsd_plugin_type type)
                 return "sampler";
         case LDMSD_PLUGIN_STORE:
                 return "store";
+        case LDMSD_PLUGIN_GENERIC:
+                return "generic";
         default:
                 return "unknown";
         }
@@ -5607,6 +5609,33 @@ int __plugn_status_json_obj(ldmsd_req_ctxt_t reqc)
 		}
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
+	ldmsd_cfgobj_generic_t gen;
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_GENERIC);
+	for (gen = ldmsd_generic_first(); gen; gen = ldmsd_generic_next(gen)) {
+		if (count) {
+			rc = linebuf_printf(reqc, ",\n");
+			if (rc) {
+				ldmsd_generic_put(gen, "iter");
+				ldmsd_cfg_unlock(LDMSD_CFGOBJ_GENERIC);
+				goto err;
+			}
+		}
+		count++;
+		rc = linebuf_printf(reqc,
+				"{\"name\":\"%s\",\"plugin\":\"%s\",\"type\":\"%s[%s]\","
+				"\"libpath\":\"%s\"}",
+				gen->cfg.name,
+				gen->plugin->name,
+				plugin_type_str(gen->api->type),
+				gen->api->flags & LDMSD_PLUGIN_MULTI_INSTANCE ? "M" : "S",
+				gen->plugin->libpath);
+		if (rc) {
+			ldmsd_generic_put(gen, "iter");
+			ldmsd_cfg_unlock(LDMSD_CFGOBJ_GENERIC);
+			goto err;
+		}
+	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_GENERIC);
 	return linebuf_printf(reqc, "]");
 err:
 	return rc;
@@ -5740,7 +5769,8 @@ static int plugn_config_handler(ldmsd_req_ctxt_t reqc)
 	char *attr_copy = NULL;
 	size_t cnt = 0;
 	ldmsd_cfgobj_sampler_t sampler;
-	ldmsd_cfgobj_store_t store;
+	ldmsd_cfgobj_store_t store = NULL;
+	ldmsd_cfgobj_generic_t gen = NULL;
 
 	reqc->errcode = 0;
 
@@ -5750,7 +5780,13 @@ static int plugn_config_handler(ldmsd_req_ctxt_t reqc)
 		goto einval;
 
 	sampler = ldmsd_sampler_find_get(instance_name);
-	if (!sampler) {
+	if (sampler) {
+		cfg = &sampler->cfg;
+		ldmsd_sampler_find_put(sampler);
+	} else if ((gen = ldmsd_generic_find_get(instance_name))) {
+		cfg = &gen->cfg;
+		ldmsd_generic_find_put(gen);
+	} else {
 		store = ldmsd_store_find_get(instance_name);
 		if (!store) {
 			/* See if there is a */
@@ -5762,9 +5798,6 @@ static int plugn_config_handler(ldmsd_req_ctxt_t reqc)
 		}
 		cfg = &store->cfg;
 		ldmsd_store_find_put(store);
-	} else {
-		cfg = &sampler->cfg;
-		ldmsd_sampler_find_put(sampler);
 	}
 
 	config_attr = ldmsd_req_attr_str_value_get_by_id(reqc, LDMSD_ATTR_STRING);
@@ -5846,6 +5879,10 @@ static int plugn_config_handler(ldmsd_req_ctxt_t reqc)
 			sampler->configured = 1;
 			sampler->state = LDMSD_SAMP_STATE_CONFIGURED;
 		}
+	} else if (gen) {
+		reqc->errcode = gen->api->config((ldmsd_plug_handle_t)gen, kw_list, av_list);
+		if (!reqc->errcode)
+			gen->configured = 1;
 	} else {
 		reqc->errcode = store->api->base.config((ldmsd_plug_handle_t)store, kw_list, av_list);
 		if (!reqc->errcode) {
@@ -5923,6 +5960,27 @@ static int __plugn_usage_string(ldmsd_req_ctxt_t reqc)
 		count++;
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
+	ldmsd_cfgobj_generic_t gen;
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_GENERIC);
+	for (gen = ldmsd_generic_first(); gen;
+			gen = ldmsd_generic_next(gen)) {
+		if (name && (0 != strcmp(name, gen->cfg.name)))
+			continue;
+
+		if (gen->api->usage) {
+			rc = linebuf_printf(reqc, "%s\n%s",
+					    gen->cfg.name, gen->api->usage((ldmsd_plug_handle_t)gen));
+		} else {
+			rc = linebuf_printf(reqc, "%s\n", gen->cfg.name);
+		}
+		if (rc) {
+			ldmsd_generic_put(gen, "iter");
+			ldmsd_cfg_unlock(LDMSD_CFGOBJ_GENERIC);
+			goto out;
+		}
+		count++;
+	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_GENERIC);
 	if (name && (0 == count)) {
 		reqc->line_off = snprintf(reqc->line_buf, reqc->line_len,
 				"Plugin '%s' not loaded.", name);
@@ -7244,6 +7302,18 @@ static int dump_cfg_handler(ldmsd_req_ctxt_t reqc)
 				store->cfg.kvl_str ? store->cfg.kvl_str : "");
 	}
 	ldmsd_cfg_unlock(LDMSD_CFGOBJ_STORE);
+	ldmsd_cfgobj_generic_t gen;
+	ldmsd_cfg_lock(LDMSD_CFGOBJ_GENERIC);
+	for (gen = ldmsd_generic_first(); gen;
+			gen = ldmsd_generic_next(gen)) {
+		fprintf(fp, "load name=%s plugin=%s\n", gen->cfg.name, gen->plugin->name);
+		if (gen->cfg.avl_str || gen->cfg.kvl_str)
+			fprintf(fp, "config name=%s %s %s\n",
+				gen->cfg.name,
+				gen->cfg.avl_str ? gen->cfg.avl_str : "",
+				gen->cfg.kvl_str ? gen->cfg.kvl_str : "");
+	}
+	ldmsd_cfg_unlock(LDMSD_CFGOBJ_GENERIC);
 	ldmsd_cfg_lock(LDMSD_CFGOBJ_SAMPLER);
 	ldmsd_cfgobj_sampler_t samp;
 	for (samp = ldmsd_sampler_first(); samp;

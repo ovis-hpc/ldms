@@ -87,11 +87,6 @@ static const char *usage(ldmsd_plug_handle_t handle)
 		"                   Defaults to '.*'\n";
 }
 
-static int sample(ldmsd_plug_handle_t handle)
-{
-	return 0;
-}
-
 static int ldms_msg_recv_cb(ldms_msg_event_t ev, void *cb_arg)
 {
 	int rc = 0;
@@ -142,13 +137,10 @@ static void destructor(ldmsd_plug_handle_t handle)
 	ldms_msg_client_close(mc);
 }
 
-struct ldmsd_sampler ldmsd_plugin_interface = {
-	.base = {
-		.type = LDMSD_PLUGIN_SAMPLER,
-		.config = config,
-		.usage = usage,
-		.constructor = constructor,
-		.destructor = destructor,
-	},
-	.sample = sample
+struct ldmsd_plugin ldmsd_plugin_interface = {
+	.type = LDMSD_PLUGIN_GENERIC,
+	.config = config,
+	.usage = usage,
+	.constructor = constructor,
+	.destructor = destructor,
 };

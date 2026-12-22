@@ -27,6 +27,9 @@ configuration file. The hello_sampler plugin does not actually sample,
 but rather subscribes to an ldmsd_stream and writes the stream data to
 the ldmsd logfile.
 
+hello_sampler is a generic plugin, so it does not need to be started.
+A **start** command for it is ignored with a deprecation warning.
+
 CONFIGURATION ATTRIBUTE SYNTAX
 ==============================
 
@@ -61,7 +64,6 @@ Within ldmsd_controller or a configuration file:
 
    load name=hello_sampler
    config name=hello_sampler producer=host1 instance=host1/hello_sampler stream=foo component_id=1
-   start name=hello_sampler interval=1000000 offset=0
 
 ::
 
